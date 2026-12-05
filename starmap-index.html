@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Starcrest Star Map</title>
+<script type="importmap">
+{ "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<style>
+  :root { --bg:#05070d; --panel:rgba(12,16,26,.92); --line:#27304a; --txt:#e6ebff; --dim:#8b95b8; --acc:#6fb3ff; --good:#7dff9a; --warn:#ffd86b; --bad:#ff8a7a; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--txt); font:14px/1.4 system-ui,Segoe UI,Roboto,sans-serif; overflow:hidden; }
+  canvas#c { position:fixed; inset:0; width:100%; height:100%; display:block; touch-action:none; }
+  .panel { position:fixed; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; backdrop-filter:blur(6px); }
+  #left { left:0; top:0; bottom:0; width:310px; max-width:92%; border-radius:0 10px 10px 0; overflow:auto; z-index:8;
+          transform:translateX(-105%); transition:transform .22s ease; padding-top:14px; }
+  #left.open { transform:none; box-shadow:6px 0 30px rgba(0,0,0,.55); }
+  #menuBtn { position:fixed; left:12px; top:12px; z-index:9; padding:8px 14px; font-size:15px; }
+  #menuBtn.open { left:322px; }
+  #hdr { display:flex; align-items:baseline; justify-content:space-between; gap:8px; }
+  #hint { position:fixed; left:12px; bottom:10px; z-index:3; color:var(--dim); font-size:12px; pointer-events:none; text-shadow:0 0 4px #000; }
+  #right { right:12px; top:12px; width:min(460px, calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; }
+  h1 { font-size:16px; margin:0 0 2px; letter-spacing:.08em; }
+  h2 { font-size:15px; margin:0; }
+  .sub { color:var(--dim); font-size:12px; }
+  label.row, .row { display:flex; align-items:center; gap:8px; margin:6px 0; }
+  .row > span { flex:0 0 auto; color:var(--dim); }
+  input[type=text], input[type=number], select { background:#0c1220; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; min-width:0; }
+  input[type=text] { width:100%; }
+  select { flex:1 1 auto; }
+  input[type=number] { width:70px; }
+  button { background:#1b2440; color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:6px 10px; font:inherit; cursor:pointer; }
+  button:hover { background:#26325a; }
+  button.on { background:#1f5a3a; border-color:#2f8a57; }
+  hr { border:0; border-top:1px solid var(--line); margin:10px 0; }
+  .hidden { display:none !important; }
+  #results button { display:block; width:100%; text-align:left; margin:3px 0; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; margin-top:8px; }
+  th { text-align:left; color:var(--acc); font-weight:600; border-bottom:1px solid var(--line); padding:3px 4px; }
+  td { padding:3px 4px; border-bottom:1px solid #161d30; white-space:nowrap; }
+  tr.moon td:first-child { color:var(--dim); }
+  .tag { display:inline-block; padding:1px 7px; border-radius:99px; font-size:12px; border:1px solid var(--line); margin-right:4px; }
+  #tip { position:fixed; pointer-events:none; background:rgba(8,11,20,.95); border:1px solid var(--line); border-radius:6px; padding:5px 8px; font-size:12.5px; display:none; white-space:nowrap; z-index:5; }
+  #hover, #sel, #home { position:fixed; pointer-events:none; border-radius:50%; display:none; z-index:4; }
+  #hover { width:22px; height:22px; margin:-11px 0 0 -11px; border:1.5px solid #fff; }
+  #sel { width:30px; height:30px; margin:-15px 0 0 -15px; border:2px solid var(--warn); box-shadow:0 0 12px var(--warn); }
+  #home { width:18px; height:18px; margin:-9px 0 0 -9px; border:2px dashed var(--good); }
+  #labels div { position:fixed; pointer-events:none; font-size:11.5px; color:#cfd8ff; text-shadow:0 0 4px #000,0 0 4px #000; white-space:nowrap; transform:translate(10px,-6px); display:none; }
+  #drop { position:fixed; inset:0; display:none; align-items:center; justify-content:center; background:rgba(5,7,13,.85); font-size:22px; z-index:20; border:3px dashed var(--acc); }
+  #welcome { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); text-align:center; max-width:520px; padding:22px; }
+  #welcome p { color:var(--dim); }
+  .legend span { display:inline-block; margin:2px 8px 2px 0; font-size:12px; }
+  .legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:middle; }
+  .x { float:right; }
+  @media (max-width:760px) { #menuBtn.open { left:auto; right:12px; } #right { top:auto; bottom:12px; max-height:45%; } }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hover"></div><div id="sel"></div><div id="home"></div>
+<div id="labels"></div>
+<div id="tip"></div>
+
+<button id="menuBtn">&#9776; Menu</button>
+<div id="hint">drag = rotate &middot; right-drag = pan &middot; wheel = zoom &middot; click a star for details</div>
+<div id="left" class="panel">
+  <div id="hdr"><h1>STARCREST STAR MAP</h1></div>
+  <div class="sub" id="stats">No data loaded.</div>
+  <hr>
+  <div class="row"><input type="text" id="search" placeholder="Search a system, press Enter" autocomplete="off"></div>
+  <div id="results"></div>
+  <hr>
+  <div class="sub">Show only systems that have a planet that is&hellip;</div>
+  <div class="row">
+    <button id="fBreath">Breathable</button><button id="fRing">Ringed</button>
+  </div>
+  <div class="row"><span>Type</span><select id="fType"><option value="">any</option></select></div>
+  <div class="row"><span>Gravity</span><select id="fGrav"><option value="">any</option><option value="l">light &lt; 0.5 G</option><option value="n">normal 0.5&ndash;1.5 G</option><option value="h">heavy &gt; 1.5 G</option></select></div>
+  <div class="row"><span>Colour</span><select id="colorBy"><option value="cls">star class</option><option value="dist">distance from home</option><option value="cnt">number of planets</option></select></div>
+  <div class="row legend" id="legend"></div>
+  <hr>
+  <div class="row"><label><input type="checkbox" id="names" checked> names near the view centre</label></div>
+  <div class="row"><label><input type="checkbox" id="grid" checked> grid</label> <button id="up">Up axis: Y</button></div>
+  <div class="row"><span>Jump range</span><input type="number" id="range" value="20" min="1" max="500" step="1"><span>ly</span></div>
+  <div class="row"><button id="load">Load file&hellip;</button><button id="demo">Demo data</button><button id="reset">Reset view</button></div>
+  <input type="file" id="file" accept=".json,application/json" class="hidden">
+</div>
+
+<div id="right" class="panel hidden"></div>
+
+<div id="welcome" class="panel">
+  <h1>STARCREST STAR MAP</h1>
+  <p id="welcomeMsg">Looking for <code>starmap.json</code> next to this page&hellip;</p>
+  <div class="row" style="justify-content:center"><button id="load2">Load starmap.json&hellip;</button><button id="demo2">Try demo data</button></div>
+  <p id="dropHint">Or drop the file anywhere on this page.</p>
+</div>
+<div id="drop">Drop starmap.json to load it</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const $ = id => document.getElementById(id);
+const CLS = { O:'#9bb0ff', B:'#aabfff', A:'#cad7ff', F:'#f8f7ff', G:'#fff4ea', K:'#ffd2a1', M:'#ffb25e' };
+const CLS_SIZE = { O:1.5, B:1.3, A:1.15, F:1.05, G:1.0, K:0.9, M:0.8 };
+const UNKNOWN = '#9aa3c7';
+
+// Visitors only ever see the published starmap.json. Loading your own file / demo data is only offered when the
+// page is opened as  index.html?preview  (handy for checking a new scan on your own PC before you publish it).
+const PREVIEW = new URLSearchParams(location.search).has('preview');
+if (!PREVIEW) for (const id of ['load', 'demo', 'load2', 'demo2', 'file']) { const el = document.getElementById(id); if (el) el.remove(); }
+
+// ------------------------------------------------------------------ state
+let S = [];                 // systems
+let byId = new Map();
+let homeId = '';
+let selId = '';
+let upAxis = 'y';
+let match = null;           // Uint8Array, 1 = passes the filters
+const F = { breath:false, ring:false, type:'', grav:'' };
+let routeLine = null, routeIds = [];
+let dirty = true;
+
+// ------------------------------------------------------------------ three.js setup
+const canvas = $('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setClearColor(0x05070d, 1);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 1e7);
+camera.position.set(0, 40, 90);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true; controls.dampingFactor = 0.08;
+controls.zoomSpeed = 1.2; controls.screenSpacePanning = true;
+controls.addEventListener('change', () => { dirty = true; });
+
+const gridHelper = new THREE.GridHelper(400, 40, 0x2a3a66, 0x151c33);
+gridHelper.material.transparent = true; gridHelper.material.opacity = 0.55;
+scene.add(gridHelper);
+
+const mat = new THREE.ShaderMaterial({
+  transparent:true, depthWrite:false, blending:THREE.AdditiveBlending,
+  uniforms:{ uScale:{ value:600 } },
+  vertexShader:`
+    attribute float size; attribute vec3 color; attribute float alpha;
+    varying vec3 vC; varying float vA; uniform float uScale;
+    void main(){ vC=color; vA=alpha; vec4 mv=modelViewMatrix*vec4(position,1.0);
+      gl_PointSize=clamp(size*uScale/max(0.001,-mv.z), 2.5, 46.0); gl_Position=projectionMatrix*mv; }`,
+  fragmentShader:`
+    varying vec3 vC; varying float vA;
+    void main(){ vec2 d=gl_PointCoord-0.5; float r=length(d); if(r>0.5) discard;
+      float a=smoothstep(0.5,0.0,r); gl_FragColor=vec4(vC*(0.55+0.9*a), vA*(0.30+0.70*a)); }`
+});
+let points = null, geo = null;
+let pos = null, sx = null, sy = null, sv = null;   // world positions and projected screen positions
+
+function resize() {
+  const w = innerWidth, h = innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h; camera.updateProjectionMatrix();
+  mat.uniforms.uScale.value = (h * renderer.getPixelRatio()) / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+  dirty = true;
+}
+addEventListener('resize', resize); resize();
+
+// ------------------------------------------------------------------ data
+function pretty(s) {
+  if (!s) return '';
+  let o = '';
+  for (let i = 0; i < s.length; i++) { if (i > 0 && /[A-Z]/.test(s[i]) && !/[A-Z ]/.test(s[i-1])) o += ' '; o += s[i]; }
+  return o;
+}
+function clsLetter(c) { const m = /[OBAFGKM]/i.exec(c || ''); return m ? m[0].toUpperCase() : '?'; }
+function wp(s) { return upAxis === 'y' ? [s.x, s.y, s.z] : [s.x, s.z, -s.y]; }   // data z is "up" when upAxis = z
+
+function normalise(json) {
+  let arr = Array.isArray(json) ? json : (json && json.systems);
+  if (!Array.isArray(arr)) throw new Error('This file has no "systems" list.');
+  const out = [];
+  for (const raw of arr) {
+    if (raw == null || !isFinite(raw.x) || !isFinite(raw.y) || !isFinite(raw.z)) continue;
+    const s = { id: String(raw.id ?? raw.name), name: String(raw.name ?? raw.id), cls: clsLetter(raw.cls), clsFull: raw.cls || '',
+                x:+raw.x, y:+raw.y, z:+raw.z, mx: raw.mx ?? null, my: raw.my ?? null, bodies: Array.isArray(raw.bodies) ? raw.bodies : [] };
+    s.nb = s.bodies.filter(b => !b.d).length;                      // planets (not moons)
+    s.types = new Set(s.bodies.map(b => b.t || b.k));
+    out.push(s);
+  }
+  return { systems: out, current: (json && json.current) || '', meta: json && !Array.isArray(json) ? json : {} };
+}
+
+function loadData(json, label) {
+  const d = normalise(json);
+  if (!d.systems.length) throw new Error('No systems with positions found in that file.');
+  S = d.systems; byId = new Map(S.map(s => [s.id, s]));
+  homeId = ''; try { homeId = localStorage.getItem('scHome') || ''; } catch (e) {}
+  if (d.current && byId.has(d.current)) homeId = d.current; else if (!byId.has(homeId)) homeId = S[0].id;
+  selId = ''; routeIds = []; clearRoute();
+  const types = [...new Set(S.flatMap(s => [...s.types]))].filter(Boolean).sort();
+  $('fType').innerHTML = '<option value="">any</option>' + types.map(t => `<option value="${t}">${pretty(t)}</option>`).join('');
+  F.type = ''; F.grav = ''; $('fGrav').value = '';
+  buildPoints(); applyFilters(); updateLegend();
+  $('welcome').classList.add('hidden'); $('right').classList.add('hidden');
+  const h = byId.get(homeId);
+  $('stats').textContent = `${S.length} systems${label ? ' - ' + label : ''}` + (d.meta.generated ? ` - scanned ${String(d.meta.generated).slice(0,10)}` : '');
+  fitView(h);
+}
+
+function buildPoints() {
+  if (points) { scene.remove(points); geo.dispose(); }
+  const n = S.length;
+  pos = new Float32Array(n * 3); sx = new Float32Array(n); sy = new Float32Array(n); sv = new Uint8Array(n);
+  geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+  geo.setAttribute('size', new THREE.BufferAttribute(new Float32Array(n), 1));
+  geo.setAttribute('alpha', new THREE.BufferAttribute(new Float32Array(n), 1));
+  points = new THREE.Points(geo, mat); points.frustumCulled = false;
+  scene.add(points);
+  setPositions(); recolour();
+}
+
+function setPositions() {
+  for (let i = 0; i < S.length; i++) { const p = wp(S[i]); pos[i*3] = p[0]; pos[i*3+1] = p[1]; pos[i*3+2] = p[2]; }
+  geo.attributes.position.needsUpdate = true; dirty = true;
+}
+
+function homeDist(s) { const h = byId.get(homeId); return h ? Math.hypot(s.x-h.x, s.y-h.y, s.z-h.z) : 0; }
+
+function recolour() {
+  if (!geo) return;
+  const mode = $('colorBy').value, col = geo.attributes.color.array, size = geo.attributes.size.array, alpha = geo.attributes.alpha.array;
+  let maxD = 1, maxN = 1;
+  if (mode === 'dist') for (const s of S) maxD = Math.max(maxD, homeDist(s));
+  if (mode === 'cnt') for (const s of S) maxN = Math.max(maxN, s.nb);
+  const c = new THREE.Color();
+  for (let i = 0; i < S.length; i++) {
+    const s = S[i];
+    if (mode === 'cls') c.set(CLS[s.cls] || UNKNOWN);
+    else if (mode === 'dist') c.setHSL(0.62 - 0.62 * Math.min(1, homeDist(s) / maxD), 0.85, 0.62);
+    else c.setHSL(0.08 + 0.5 * (s.nb / maxN), 0.8, 0.6);
+    col[i*3] = c.r; col[i*3+1] = c.g; col[i*3+2] = c.b;
+    const ok = !match || match[i];
+    size[i] = (CLS_SIZE[s.cls] || 0.9) * (ok ? 1 : 0.7) * (match && ok ? 1.5 : 1) * sizeBase;
+    alpha[i] = ok ? 1.0 : 0.14;
+  }
+  geo.attributes.color.needsUpdate = geo.attributes.size.needsUpdate = geo.attributes.alpha.needsUpdate = true;
+  dirty = true;
+}
+let sizeBase = 1;
+
+function updateLegend() {
+  const mode = $('colorBy').value, el = $('legend');
+  if (mode === 'cls') el.innerHTML = Object.entries(CLS).map(([k, v]) => `<span><i style="background:${v}"></i>${k}</span>`).join('');
+  else if (mode === 'dist') el.innerHTML = '<span><i style="background:hsl(223,85%,62%)"></i>near</span><span><i style="background:hsl(0,85%,62%)"></i>far</span>';
+  else el.innerHTML = '<span><i style="background:hsl(29,80%,60%)"></i>few</span><span><i style="background:hsl(210,80%,60%)"></i>many</span>';
+}
+
+// ------------------------------------------------------------------ filters
+function bodyPasses(b) {
+  if (F.breath && !b.b) return false;
+  if (F.ring && (!b.r || b.r === '-')) return false;
+  if (F.type && (b.t || b.k) !== F.type) return false;
+  if (F.grav) { const g = b.g; if (F.grav === 'l' ? !(g < 0.5) : F.grav === 'n' ? !(g >= 0.5 && g <= 1.5) : !(g > 1.5)) return false; }
+  return true;
+}
+function filtersActive() { return F.breath || F.ring || F.type || F.grav; }
+function applyFilters() {
+  if (!filtersActive()) { match = null; $('stats').textContent = $('stats').textContent.replace(/ - \d+ match.*$/, ''); }
+  else {
+    match = new Uint8Array(S.length); let n = 0;
+    for (let i = 0; i < S.length; i++) if (S[i].bodies.some(bodyPasses)) { match[i] = 1; n++; }
+    $('stats').textContent = $('stats').textContent.replace(/ - \d+ match.*$/, '') + ` - ${n} match`;
+  }
+  recolour();
+}
+function toggleBtn(id, key) { $(id).onclick = () => { F[key] = !F[key]; $(id).classList.toggle('on', F[key]); applyFilters(); }; }
+toggleBtn('fBreath', 'breath'); toggleBtn('fRing', 'ring');
+$('fType').onchange = e => { F.type = e.target.value; applyFilters(); };
+$('fGrav').onchange = e => { F.grav = e.target.value; applyFilters(); };
+$('colorBy').onchange = () => { recolour(); updateLegend(); };
+$('grid').onchange = e => { gridHelper.visible = e.target.checked; dirty = true; };
+$('names').onchange = () => { dirty = true; };
+$('up').onclick = () => { upAxis = upAxis === 'y' ? 'z' : 'y'; $('up').textContent = 'Up axis: ' + upAxis.toUpperCase(); setPositions(); if (selId) showRoute(); fitView(byId.get(homeId)); };
+
+// ------------------------------------------------------------------ camera
+function fitView(focus) {
+  if (!S.length) return;
+  const box = new THREE.Box3();
+  for (let i = 0; i < S.length; i++) box.expandByPoint(new THREE.Vector3(pos[i*3], pos[i*3+1], pos[i*3+2]));
+  const r = Math.max(5, box.getBoundingSphere(new THREE.Sphere()).radius);
+  sizeBase = Math.max(0.3, r / 60);
+  gridHelper.scale.setScalar(Math.max(0.2, r / 150)); gridHelper.position.y = box.min.y;
+  recolour();
+  const t = focus ? new THREE.Vector3(...wp(focus)) : box.getCenter(new THREE.Vector3());
+  controls.target.copy(t);
+  camera.position.copy(t).add(new THREE.Vector3(0, r * 0.5, r * 1.3));
+  camera.near = Math.max(0.001, r / 5000); camera.far = r * 100; camera.updateProjectionMatrix();
+  controls.update(); dirty = true;
+}
+let flyTo = null;
+function fly(s) {
+  const t = new THREE.Vector3(...wp(s));
+  const off = camera.position.clone().sub(controls.target);
+  const dist = Math.min(off.length(), Math.max(8, off.length() * 0.5));
+  off.setLength(Math.max(dist, 5));
+  flyTo = { t0: performance.now(), from: controls.target.clone(), to: t, offFrom: camera.position.clone().sub(controls.target), offTo: off };
+}
+$('reset').onclick = () => fitView(byId.get(homeId));
+
+// ------------------------------------------------------------------ picking (nearest star on screen)
+const ptr = { x: -1, y: -1, inside: false, down: false, moved: 0, sx: 0, sy: 0 };
+let hoverIdx = -1;
+const _v = new THREE.Vector3();
+function project() {
+  const w = innerWidth, h = innerHeight;
+  camera.updateMatrixWorld(); 
+  for (let i = 0; i < S.length; i++) {
+    _v.set(pos[i*3], pos[i*3+1], pos[i*3+2]).project(camera);
+    sv[i] = (_v.z > -1 && _v.z < 1) ? 1 : 0;
+    sx[i] = (_v.x * 0.5 + 0.5) * w; sy[i] = (-_v.y * 0.5 + 0.5) * h;
+  }
+}
+function pick(px, py) {
+  let best = -1, bd = 15 * 15;
+  for (let i = 0; i < S.length; i++) {
+    if (!sv[i]) continue;
+    const dx = sx[i] - px, dy = sy[i] - py, d = dx*dx + dy*dy;
+    const pen = match && !match[i] ? 2.5 : 1;            // prefer highlighted stars when several overlap
+    if (d * pen < bd) { bd = d * pen; best = i; }
+  }
+  return best;
+}
+function tipFor(i) {
+  const s = S[i], h = byId.get(homeId);
+  const d = h && s.id !== homeId ? ` - ${homeDist(s).toFixed(1)} ly` : (s.id === homeId ? ' - home' : '');
+  return `<b>${esc(s.name)}</b> <span style="color:#8b95b8">${s.cls}${d}</span><br><span style="color:#8b95b8">${s.nb} planet${s.nb === 1 ? '' : 's'}, ${s.bodies.length - s.nb} moon${s.bodies.length - s.nb === 1 ? '' : 's'}</span>`;
+}
+function esc(t) { return String(t).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c])); }
+
+canvas.addEventListener('pointermove', e => { ptr.x = e.clientX; ptr.y = e.clientY; ptr.inside = true; if (ptr.down) ptr.moved = Math.max(ptr.moved, Math.hypot(e.clientX - ptr.sx, e.clientY - ptr.sy)); dirty = true; });
+canvas.addEventListener('pointerleave', () => { ptr.inside = false; dirty = true; });
+canvas.addEventListener('pointerdown', e => { ptr.down = true; ptr.moved = 0; ptr.sx = e.clientX; ptr.sy = e.clientY; ptr.x = e.clientX; ptr.y = e.clientY; });
+canvas.addEventListener('pointerup', e => {
+  ptr.down = false;
+  if (ptr.moved < 6) { project(); const i = pick(e.clientX, e.clientY); if (i >= 0) select(S[i].id); else if (selId) deselect(); }
+});
+addEventListener('keydown', e => { if (e.key === 'Escape') deselect(); });
+
+// ------------------------------------------------------------------ selection / info panel
+function select(id) {
+  const s = byId.get(id); if (!s) return;
+  selId = id; fly(s); showInfo(s);
+  if (routeIds.length) showRoute();
+}
+function deselect() { selId = ''; $('right').classList.add('hidden'); clearRoute(); dirty = true; }
+
+function gravHtml(g) {
+  const col = g < 0.5 ? '#9ab8ff' : g <= 1.5 ? '#7dff9a' : '#ff8a7a';
+  return `<span style="color:${col}">${g.toFixed(2)} G</span>`;
+}
+function showInfo(s) {
+  const h = byId.get(homeId);
+  const dist = h && s.id !== homeId ? `${homeDist(s).toFixed(1)} ly from home (${esc(h.name)})` : (s.id === homeId ? 'Your home system' : '');
+  const hops = h && s.id !== homeId ? Math.ceil(homeDist(s) / (+$('range').value || 20)) : 0;
+  let rows = '';
+  for (const b of s.bodies) {
+    const ok = !filtersActive() || bodyPasses(b);
+    rows += `<tr class="${b.d ? 'moon' : ''}" style="${ok ? '' : 'opacity:.4'}"><td>${'&nbsp;&nbsp;'.repeat(b.d || 0)}${esc(b.n)}</td><td>${esc(pretty(b.t || b.k))}</td><td>${!b.r || b.r === '-' ? '<span style="color:#667">-</span>' : esc(pretty(b.r === 'Terrestrial' ? 'Rocky' : b.r === 'GasGiant' ? 'Gas' : b.r === 'IceGiant' ? 'Ice' : b.r))}</td><td>${gravHtml(b.g)}</td><td>${b.a > 0.0001 ? b.a.toFixed(2) : '<span style="color:#667">none</span>'}</td><td>${b.b ? '<span style="color:#7dff9a">yes</span>' : '<span style="color:#ff8a7a">no</span>'}</td></tr>`;
+  }
+  const el = $('right');
+  el.innerHTML = `
+    <button class="x" id="closeInfo">&times;</button>
+    <h2>${esc(s.name)}</h2>
+    <div class="sub">${esc(s.id)}</div>
+    <div style="margin:6px 0"><span class="tag" style="color:${CLS[s.cls] || UNKNOWN}">class ${esc(s.clsFull || s.cls)}</span><span class="tag">${s.nb} planets</span><span class="tag">${s.bodies.length - s.nb} moons</span>${s.mx != null ? `<span class="tag">map ${Math.round(s.mx)}, ${Math.round(s.my)}</span>` : ''}</div>
+    <div>${dist}${hops ? ` &middot; about ${hops} jump${hops === 1 ? '' : 's'} in a straight line at ${(+$('range').value || 20)} ly` : ''}</div>
+    <div class="sub">galactic position ${s.x.toFixed(1)}, ${s.y.toFixed(1)}, ${s.z.toFixed(1)} ly</div>
+    <div class="row" style="flex-wrap:wrap">
+      <button id="bHome">Set as home</button><button id="bFly">Centre view</button><button id="bRoute">Route from home</button><button id="bCopy">Copy name</button>
+    </div>
+    <div id="routeOut" class="sub"></div>
+    ${s.bodies.length ? `<table><tr><th>Body</th><th>Type</th><th>Ring</th><th>Gravity</th><th>Air</th><th>Breathable</th></tr>${rows}</table>` : '<div class="sub">No planets recorded for this system.</div>'}`;
+  el.classList.remove('hidden');
+  $('closeInfo').onclick = deselect;
+  $('bFly').onclick = () => fly(s);
+  $('bHome').onclick = () => { homeId = s.id; try { localStorage.setItem('scHome', homeId); } catch (e) {} recolour(); showInfo(s); clearRoute(); dirty = true; };
+  $('bRoute').onclick = () => { routeIds = [selId]; showRoute(); };
+  $('bCopy').onclick = () => { try { navigator.clipboard.writeText(s.name); } catch (e) {} };
+}
+
+// ------------------------------------------------------------------ route (fewest jumps within the jump range)
+function findRoute(fromId, toId, range) {
+  const cell = Math.max(1, range), key = (a, b, c) => a + ',' + b + ',' + c, g = new Map();
+  S.forEach((s, i) => { const k = key(Math.floor(s.x / cell), Math.floor(s.y / cell), Math.floor(s.z / cell)); (g.get(k) || g.set(k, []).get(k)).push(i); });
+  const a = S.findIndex(s => s.id === fromId), b = S.findIndex(s => s.id === toId);
+  if (a < 0 || b < 0) return null;
+  const prev = new Int32Array(S.length).fill(-2); prev[a] = -1;
+  let q = [a];
+  while (q.length && prev[b] === -2) {
+    const nq = [];
+    for (const u of q) {
+      const s = S[u], cx = Math.floor(s.x / cell), cy = Math.floor(s.y / cell), cz = Math.floor(s.z / cell);
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+        const l = g.get(key(cx + dx, cy + dy, cz + dz)); if (!l) continue;
+        for (const v of l) {
+          if (prev[v] !== -2) continue;
+          const t = S[v]; if (Math.hypot(s.x - t.x, s.y - t.y, s.z - t.z) <= range) { prev[v] = u; nq.push(v); }
+        }
+      }
+    }
+    q = nq;
+  }
+  if (prev[b] === -2) return null;
+  const path = []; for (let i = b; i !== -1; i = prev[i]) path.push(S[i].id);
+  return path.reverse();
+}
+function clearRoute() { if (routeLine) { scene.remove(routeLine); routeLine.geometry.dispose(); routeLine = null; } routeIds = []; dirty = true; }
+function showRoute() {
+  const out = $('routeOut'), range = +$('range').value || 20;
+  const path = findRoute(homeId, selId, range);
+  if (routeLine) { scene.remove(routeLine); routeLine.geometry.dispose(); routeLine = null; }
+  if (!path) { routeIds = []; if (out) out.innerHTML = `<span style="color:#ff8a7a">No chain of jumps of ${range} ly or less reaches this system in the loaded data.</span>`; dirty = true; return; }
+  routeIds = path;
+  const pts = path.map(id => new THREE.Vector3(...wp(byId.get(id))));
+  routeLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x66e0ff }));
+  scene.add(routeLine);
+  let total = 0; for (let i = 1; i < pts.length; i++) total += pts[i].distanceTo(pts[i - 1]);
+  if (out) out.innerHTML = `Route: <b>${path.length - 1}</b> jump${path.length === 2 ? '' : 's'}, ${total.toFixed(1)} ly<br>` + path.map(id => esc(byId.get(id).name)).join(' &rarr; ');
+  dirty = true;
+}
+$('range').onchange = () => { const had = routeIds.length > 0; if (selId) showInfo(byId.get(selId)); if (had) showRoute(); };
+
+// ------------------------------------------------------------------ search
+$('search').oninput = () => {
+  const q = $('search').value.trim().toLowerCase(), res = $('results');
+  if (!q || !S.length) { res.innerHTML = ''; return; }
+  const found = S.filter(s => s.name.toLowerCase().includes(q)).sort((a, b) => (a.name.toLowerCase().startsWith(q) ? 0 : 1) - (b.name.toLowerCase().startsWith(q) ? 0 : 1) || homeDist(a) - homeDist(b)).slice(0, 8);
+  res.innerHTML = found.map(s => `<button data-id="${esc(s.id)}">${esc(s.name)} <span class="sub">${s.cls} &middot; ${homeDist(s).toFixed(1)} ly</span></button>`).join('') || '<div class="sub">No match.</div>';
+  res.querySelectorAll('button').forEach(b => b.onclick = () => { select(b.dataset.id); res.innerHTML = ''; if (innerWidth < 760) setMenu(false); });
+};
+$('search').onkeydown = e => { if (e.key === 'Enter') { const b = $('results').querySelector('button'); if (b) b.click(); } };
+
+// ------------------------------------------------------------------ menu drawer
+function setMenu(open) { $('left').classList.toggle('open', open); $('menuBtn').classList.toggle('open', open); $('menuBtn').innerHTML = open ? '&times; Close' : '&#9776; Menu'; }
+$('menuBtn').onclick = () => setMenu(!$('left').classList.contains('open'));
+addEventListener('keydown', e => { if (e.key === 'm' || e.key === 'M') { if (document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return; setMenu(!$('left').classList.contains('open')); } });
+
+// ------------------------------------------------------------------ loading data
+async function tryAuto() {
+  try {
+    const r = await fetch('starmap.json', { cache: 'no-store' });
+    if (!r.ok) throw new Error(r.status);
+    loadData(await r.json(), 'starmap.json');
+  } catch (e) {
+    $('welcomeMsg').textContent = PREVIEW ? 'No starmap.json found next to this page. Load the file the plugin wrote (StarcrestStarmap.json), or try the demo data.' : 'No star map has been published yet. Check back later.';
+  }
+}
+function readFile(f) {
+  const rd = new FileReader();
+  rd.onload = () => { try { loadData(JSON.parse(rd.result), f.name); } catch (e) { alert('Could not read that file: ' + e.message); } };
+  rd.readAsText(f);
+}
+if (PREVIEW) {
+  $('file').onchange = e => { if (e.target.files[0]) readFile(e.target.files[0]); };
+  $('load').onclick = $('load2').onclick = () => $('file').click();
+  addEventListener('dragover', e => { e.preventDefault(); $('drop').style.display = 'flex'; });
+  addEventListener('dragleave', e => { if (e.target === $('drop')) $('drop').style.display = 'none'; });
+  addEventListener('drop', e => { e.preventDefault(); $('drop').style.display = 'none'; const f = e.dataTransfer.files[0]; if (f) readFile(f); });
+}
+
+// made-up galaxy so the page can be tried without a scan (clearly labelled)
+function demoData() {
+  let seed = 12345; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
+  const classes = 'MMMMKKKGGFFAB', types = ['AridDesert', 'Ocean', 'Tundra', 'Lava', 'Jungle', 'Barren', 'IceWorld', 'GasGiant'];
+  const syms = [];
+  for (let i = 0; i < 1500; i++) {
+    const arm = rnd() * Math.PI * 2, r = 5 + Math.pow(rnd(), 0.6) * 160, a = arm + r * 0.03;
+    const bodies = []; const np = Math.floor(rnd() * 8);
+    for (let p = 0; p < np; p++) {
+      const t = types[Math.floor(rnd() * types.length)], gas = t === 'GasGiant';
+      bodies.push({ n: `Demo ${i}-${p + 1}`, p: 'Star', d: 0, k: gas ? 'GasGiant' : 'Terrestrial', t, r: rnd() < 0.15 ? 'Standard' : '-', g: gas ? 1.5 + rnd() * 2 : 0.2 + rnd() * 1.8, a: rnd() < 0.7 ? rnd() * 3 : 0, b: !gas && rnd() < 0.12 ? 1 : 0, o: t === 'Ocean' ? 1 : 0, c: 0, rad: 2000 + rnd() * 9000, orb: 1e5 * (p + 1) });
+    }
+    syms.push({ id: 'demo_' + i, name: `Demo ${i}`, cls: classes[Math.floor(rnd() * classes.length)], x: Math.cos(a) * r, y: (rnd() - 0.5) * 12, z: Math.sin(a) * r, mx: i, my: i * 2, bodies });
+  }
+  return { format: 1, game: 'Demo', generated: new Date().toISOString(), current: 'demo_0', systems: syms };
+}
+if (PREVIEW) $('demo').onclick = $('demo2').onclick = () => loadData(demoData(), 'DEMO DATA (made up)');
+
+// ------------------------------------------------------------------ labels, overlay markers, render loop
+const labelEls = []; for (let i = 0; i < 40; i++) { const d = document.createElement('div'); $('labels').appendChild(d); labelEls.push(d); }
+function place(el, i) { el.style.display = 'block'; el.style.left = sx[i] + 'px'; el.style.top = sy[i] + 'px'; }
+
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (flyTo) {
+    const k = Math.min(1, (performance.now() - flyTo.t0) / 700), e = k * k * (3 - 2 * k);
+    controls.target.lerpVectors(flyTo.from, flyTo.to, e);
+    camera.position.copy(controls.target).add(flyTo.offFrom.clone().lerp(flyTo.offTo, e));
+    if (k >= 1) flyTo = null; dirty = true;
+  }
+  if (controls.update()) dirty = true;
+  if (!points) { return; }
+  if (dirty) {
+    dirty = false;
+    project();
+    renderer.render(scene, camera);
+    // hover
+    hoverIdx = ptr.inside && !ptr.down ? pick(ptr.x, ptr.y) : -1;
+    const hv = $('hover'), tip = $('tip');
+    if (hoverIdx >= 0) { place(hv, hoverIdx); tip.innerHTML = tipFor(hoverIdx); tip.style.display = 'block'; tip.style.left = Math.min(innerWidth - tip.offsetWidth - 8, ptr.x + 16) + 'px'; tip.style.top = Math.min(innerHeight - tip.offsetHeight - 8, ptr.y + 16) + 'px'; canvas.style.cursor = 'pointer'; }
+    else { hv.style.display = 'none'; tip.style.display = 'none'; canvas.style.cursor = 'default'; }
+    // selection / home markers
+    const si = selId ? S.findIndex(s => s.id === selId) : -1, hi = homeId ? S.findIndex(s => s.id === homeId) : -1;
+    if (si >= 0 && sv[si]) place($('sel'), si); else $('sel').style.display = 'none';
+    if (hi >= 0 && sv[hi]) place($('home'), hi); else $('home').style.display = 'none';
+    // labels: the stars nearest to the view centre (plus selection, home and route stops)
+    let used = 0;
+    if ($('names').checked) {
+      const c = controls.target, near = [];
+      for (let i = 0; i < S.length; i++) {
+        if (!sv[i] || (match && !match[i])) continue;
+        const dx = pos[i*3] - c.x, dy = pos[i*3+1] - c.y, dz = pos[i*3+2] - c.z;
+        near.push([dx*dx + dy*dy + dz*dz, i]);
+      }
+      near.sort((a, b) => a[0] - b[0]);
+      const want = new Set(routeIds.map(id => S.findIndex(s => s.id === id))); if (si >= 0) want.add(si); if (hi >= 0) want.add(hi);
+      for (const [, i] of near) { if (want.size >= 16) break; want.add(i); }
+      for (const i of want) { if (i < 0 || !sv[i] || used >= labelEls.length) continue; labelEls[used].textContent = S[i].name; place(labelEls[used], i); used++; }
+    }
+    for (let k = used; k < labelEls.length; k++) labelEls[k].style.display = 'none';
+  }
+}
+requestAnimationFrame(frame);
+if (!PREVIEW) { const dh = $('dropHint'); if (dh) dh.remove(); const wr = document.querySelector('#welcome .row'); if (wr) wr.remove(); }
+tryAuto();
+</script>
+</body>
+</html>
