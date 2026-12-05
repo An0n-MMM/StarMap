@@ -83,6 +83,7 @@
   <div class="row"><span>Colour</span><select id="colorBy"><option value="cls">star class</option><option value="dist">distance from home</option><option value="cnt">number of planets</option></select></div>
   <div class="row legend" id="legend"></div>
   <hr>
+  <div class="row"><span>Spread</span><input type="range" id="spread" min="0" max="100" value="60" style="flex:1"><span id="spreadV">60%</span></div>
   <div class="row"><label><input type="checkbox" id="names" checked> names near the view centre</label></div>
   <div class="row"><label><input type="checkbox" id="grid" checked> grid</label> <button id="up">Up axis: Y</button></div>
   <div class="row"><span>Jump range</span><input type="number" id="range" value="20" min="1" max="500" step="1"><span>ly</span></div>
@@ -218,8 +219,30 @@ function buildPoints() {
   setPositions(); recolour();
 }
 
+let spread = 0.6;
 function setPositions() {
-  for (let i = 0; i < S.length; i++) { const p = wp(S[i]); pos[i*3] = p[0]; pos[i*3+1] = p[1]; pos[i*3+2] = p[2]; }
+  const n = S.length, P = new Array(n);
+  for (let i = 0; i < n; i++) P[i] = wp(S[i]);
+  if (spread > 0 && n > 2) {
+    let cx = 0, cz = 0;
+    for (const p of P) { cx += p[0]; cz += p[2]; }
+    cx /= n; cz /= n;
+    const r = new Float64Array(n), a = new Float64Array(n);
+    let rmax = 0;
+    for (let i = 0; i < n; i++) { const dx = P[i][0] - cx, dz = P[i][2] - cz; r[i] = Math.hypot(dx, dz); a[i] = Math.atan2(dz, dx); if (r[i] > rmax) rmax = r[i]; }
+    const byR = Array.from({ length: n }, (_, i) => i).sort((u, v) => r[u] - r[v]);
+    const byA = Array.from({ length: n }, (_, i) => i).sort((u, v) => a[u] - a[v]);
+    const rr = new Float64Array(n), aa = new Float64Array(n);
+    byR.forEach((id, k) => { rr[id] = rmax * Math.sqrt((k + 0.5) / n); });
+    byA.forEach((id, k) => { aa[id] = -Math.PI + 2 * Math.PI * (k + 0.5) / n; });
+    for (let i = 0; i < n; i++) {
+      const nr = r[i] + (rr[i] - r[i]) * spread;
+      let d = aa[i] - a[i]; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
+      const na = a[i] + d * spread * 0.8;
+      P[i] = [cx + nr * Math.cos(na), P[i][1], cz + nr * Math.sin(na)];
+    }
+  }
+  for (let i = 0; i < n; i++) { const p = P[i]; pos[i*3] = p[0]; pos[i*3+1] = p[1]; pos[i*3+2] = p[2]; }
   geo.attributes.position.needsUpdate = true; dirty = true;
 }
 
@@ -278,6 +301,7 @@ $('fGrav').onchange = e => { F.grav = e.target.value; applyFilters(); };
 $('colorBy').onchange = () => { recolour(); updateLegend(); };
 $('grid').onchange = e => { gridHelper.visible = e.target.checked; dirty = true; };
 $('names').onchange = () => { dirty = true; };
+$('spread').oninput = e => { spread = e.target.value / 100; $('spreadV').textContent = e.target.value + '%'; setPositions(); if (selId) showRoute(); };
 $('up').onclick = () => { upAxis = upAxis === 'y' ? 'z' : 'y'; $('up').textContent = 'Up axis: ' + upAxis.toUpperCase(); setPositions(); if (selId) showRoute(); fitView(byId.get(homeId)); };
 
 function fitView(focus) {
