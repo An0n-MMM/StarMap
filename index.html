@@ -86,7 +86,7 @@
   <div class="row"><label><input type="checkbox" id="names" checked> names near the view centre</label></div>
   <div class="row"><label><input type="checkbox" id="grid" checked> grid</label> <button id="up">Up axis: Y</button></div>
   <div class="row"><span>Jump range</span><input type="number" id="range" value="20" min="1" max="500" step="1"><span>ly</span></div>
-  <div class="row"><button id="load">Load file&hellip;</button><button id="demo">Demo data</button><button id="reset">Reset view</button></div>
+  <div class="row"><button id="load">Load file&hellip;</button><button id="reset">Reset view</button></div>
   <input type="file" id="file" accept=".json,application/json" class="hidden">
 </div>
 
@@ -95,7 +95,7 @@
 <div id="welcome" class="panel">
   <h1>STARCREST STAR MAP</h1>
   <p id="welcomeMsg">Looking for <code>starmap.json</code> next to this page&hellip;</p>
-  <div class="row" style="justify-content:center"><button id="load2">Load starmap.json&hellip;</button><button id="demo2">Try demo data</button></div>
+  <div class="row" style="justify-content:center"><button id="load2">Load starmap.json&hellip;</button></div>
   <p id="dropHint">Or drop the file anywhere on this page.</p>
 </div>
 <div id="drop">Drop starmap.json to load it</div>
@@ -109,23 +109,19 @@ const CLS = { O:'#9bb0ff', B:'#aabfff', A:'#cad7ff', F:'#f8f7ff', G:'#fff4ea', K
 const CLS_SIZE = { O:1.5, B:1.3, A:1.15, F:1.05, G:1.0, K:0.9, M:0.8 };
 const UNKNOWN = '#9aa3c7';
 
-// Visitors only ever see the published starmap.json. Loading your own file / demo data is only offered when the
-// page is opened as  index.html?preview  (handy for checking a new scan on your own PC before you publish it).
 const PREVIEW = new URLSearchParams(location.search).has('preview');
-if (!PREVIEW) for (const id of ['load', 'demo', 'load2', 'demo2', 'file']) { const el = document.getElementById(id); if (el) el.remove(); }
+if (!PREVIEW) for (const id of ['load', 'load2', 'file']) { const el = document.getElementById(id); if (el) el.remove(); }
 
-// ------------------------------------------------------------------ state
-let S = [];                 // systems
+let S = [];
 let byId = new Map();
 let homeId = '';
 let selId = '';
 let upAxis = 'y';
-let match = null;           // Uint8Array, 1 = passes the filters
+let match = null;
 const F = { breath:false, ring:false, type:'', grav:'' };
 let routeLine = null, routeIds = [];
 let dirty = true;
 
-// ------------------------------------------------------------------ three.js setup
 const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -156,7 +152,7 @@ const mat = new THREE.ShaderMaterial({
       float a=smoothstep(0.5,0.0,r); gl_FragColor=vec4(vC*(0.55+0.9*a), vA*(0.30+0.70*a)); }`
 });
 let points = null, geo = null;
-let pos = null, sx = null, sy = null, sv = null;   // world positions and projected screen positions
+let pos = null, sx = null, sy = null, sv = null;
 
 function resize() {
   const w = innerWidth, h = innerHeight;
@@ -167,7 +163,6 @@ function resize() {
 }
 addEventListener('resize', resize); resize();
 
-// ------------------------------------------------------------------ data
 function pretty(s) {
   if (!s) return '';
   let o = '';
@@ -175,7 +170,7 @@ function pretty(s) {
   return o;
 }
 function clsLetter(c) { const m = /[OBAFGKM]/i.exec(c || ''); return m ? m[0].toUpperCase() : '?'; }
-function wp(s) { return upAxis === 'y' ? [s.x, s.y, s.z] : [s.x, s.z, -s.y]; }   // data z is "up" when upAxis = z
+function wp(s) { return upAxis === 'y' ? [s.x, s.y, s.z] : [s.x, s.z, -s.y]; }
 
 function normalise(json) {
   let arr = Array.isArray(json) ? json : (json && json.systems);
@@ -185,7 +180,7 @@ function normalise(json) {
     if (raw == null || !isFinite(raw.x) || !isFinite(raw.y) || !isFinite(raw.z)) continue;
     const s = { id: String(raw.id ?? raw.name), name: String(raw.name ?? raw.id), cls: clsLetter(raw.cls), clsFull: raw.cls || '',
                 x:+raw.x, y:+raw.y, z:+raw.z, mx: raw.mx ?? null, my: raw.my ?? null, bodies: Array.isArray(raw.bodies) ? raw.bodies : [] };
-    s.nb = s.bodies.filter(b => !b.d).length;                      // planets (not moons)
+    s.nb = s.bodies.filter(b => !b.d).length;
     s.types = new Set(s.bodies.map(b => b.t || b.k));
     out.push(s);
   }
@@ -259,7 +254,6 @@ function updateLegend() {
   else el.innerHTML = '<span><i style="background:hsl(29,80%,60%)"></i>few</span><span><i style="background:hsl(210,80%,60%)"></i>many</span>';
 }
 
-// ------------------------------------------------------------------ filters
 function bodyPasses(b) {
   if (F.breath && !b.b) return false;
   if (F.ring && (!b.r || b.r === '-')) return false;
@@ -286,7 +280,6 @@ $('grid').onchange = e => { gridHelper.visible = e.target.checked; dirty = true;
 $('names').onchange = () => { dirty = true; };
 $('up').onclick = () => { upAxis = upAxis === 'y' ? 'z' : 'y'; $('up').textContent = 'Up axis: ' + upAxis.toUpperCase(); setPositions(); if (selId) showRoute(); fitView(byId.get(homeId)); };
 
-// ------------------------------------------------------------------ camera
 function fitView(focus) {
   if (!S.length) return;
   const box = new THREE.Box3();
@@ -311,7 +304,6 @@ function fly(s) {
 }
 $('reset').onclick = () => fitView(byId.get(homeId));
 
-// ------------------------------------------------------------------ picking (nearest star on screen)
 const ptr = { x: -1, y: -1, inside: false, down: false, moved: 0, sx: 0, sy: 0 };
 let hoverIdx = -1;
 const _v = new THREE.Vector3();
@@ -329,7 +321,7 @@ function pick(px, py) {
   for (let i = 0; i < S.length; i++) {
     if (!sv[i]) continue;
     const dx = sx[i] - px, dy = sy[i] - py, d = dx*dx + dy*dy;
-    const pen = match && !match[i] ? 2.5 : 1;            // prefer highlighted stars when several overlap
+    const pen = match && !match[i] ? 2.5 : 1;
     if (d * pen < bd) { bd = d * pen; best = i; }
   }
   return best;
@@ -350,7 +342,6 @@ canvas.addEventListener('pointerup', e => {
 });
 addEventListener('keydown', e => { if (e.key === 'Escape') deselect(); });
 
-// ------------------------------------------------------------------ selection / info panel
 function select(id) {
   const s = byId.get(id); if (!s) return;
   selId = id; fly(s); showInfo(s);
@@ -392,7 +383,6 @@ function showInfo(s) {
   $('bCopy').onclick = () => { try { navigator.clipboard.writeText(s.name); } catch (e) {} };
 }
 
-// ------------------------------------------------------------------ route (fewest jumps within the jump range)
 function findRoute(fromId, toId, range) {
   const cell = Math.max(1, range), key = (a, b, c) => a + ',' + b + ',' + c, g = new Map();
   S.forEach((s, i) => { const k = key(Math.floor(s.x / cell), Math.floor(s.y / cell), Math.floor(s.z / cell)); (g.get(k) || g.set(k, []).get(k)).push(i); });
@@ -434,7 +424,6 @@ function showRoute() {
 }
 $('range').onchange = () => { const had = routeIds.length > 0; if (selId) showInfo(byId.get(selId)); if (had) showRoute(); };
 
-// ------------------------------------------------------------------ search
 $('search').oninput = () => {
   const q = $('search').value.trim().toLowerCase(), res = $('results');
   if (!q || !S.length) { res.innerHTML = ''; return; }
@@ -444,19 +433,17 @@ $('search').oninput = () => {
 };
 $('search').onkeydown = e => { if (e.key === 'Enter') { const b = $('results').querySelector('button'); if (b) b.click(); } };
 
-// ------------------------------------------------------------------ menu drawer
 function setMenu(open) { $('left').classList.toggle('open', open); $('menuBtn').classList.toggle('open', open); $('menuBtn').innerHTML = open ? '&times; Close' : '&#9776; Menu'; }
 $('menuBtn').onclick = () => setMenu(!$('left').classList.contains('open'));
 addEventListener('keydown', e => { if (e.key === 'm' || e.key === 'M') { if (document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return; setMenu(!$('left').classList.contains('open')); } });
 
-// ------------------------------------------------------------------ loading data
 async function tryAuto() {
   try {
     const r = await fetch('starmap.json', { cache: 'no-store' });
     if (!r.ok) throw new Error(r.status);
     loadData(await r.json(), 'starmap.json');
   } catch (e) {
-    $('welcomeMsg').textContent = PREVIEW ? 'No starmap.json found next to this page. Load the file the plugin wrote (StarcrestStarmap.json), or try the demo data.' : 'No star map has been published yet. Check back later.';
+    $('welcomeMsg').textContent = PREVIEW ? 'No starmap.json found next to this page. Load the file the plugin wrote (StarcrestStarmap.json).' : 'No star map has been published yet. Check back later.';
   }
 }
 function readFile(f) {
@@ -472,25 +459,6 @@ if (PREVIEW) {
   addEventListener('drop', e => { e.preventDefault(); $('drop').style.display = 'none'; const f = e.dataTransfer.files[0]; if (f) readFile(f); });
 }
 
-// made-up galaxy so the page can be tried without a scan (clearly labelled)
-function demoData() {
-  let seed = 12345; const rnd = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296;
-  const classes = 'MMMMKKKGGFFAB', types = ['AridDesert', 'Ocean', 'Tundra', 'Lava', 'Jungle', 'Barren', 'IceWorld', 'GasGiant'];
-  const syms = [];
-  for (let i = 0; i < 1500; i++) {
-    const arm = rnd() * Math.PI * 2, r = 5 + Math.pow(rnd(), 0.6) * 160, a = arm + r * 0.03;
-    const bodies = []; const np = Math.floor(rnd() * 8);
-    for (let p = 0; p < np; p++) {
-      const t = types[Math.floor(rnd() * types.length)], gas = t === 'GasGiant';
-      bodies.push({ n: `Demo ${i}-${p + 1}`, p: 'Star', d: 0, k: gas ? 'GasGiant' : 'Terrestrial', t, r: rnd() < 0.15 ? 'Standard' : '-', g: gas ? 1.5 + rnd() * 2 : 0.2 + rnd() * 1.8, a: rnd() < 0.7 ? rnd() * 3 : 0, b: !gas && rnd() < 0.12 ? 1 : 0, o: t === 'Ocean' ? 1 : 0, c: 0, rad: 2000 + rnd() * 9000, orb: 1e5 * (p + 1) });
-    }
-    syms.push({ id: 'demo_' + i, name: `Demo ${i}`, cls: classes[Math.floor(rnd() * classes.length)], x: Math.cos(a) * r, y: (rnd() - 0.5) * 12, z: Math.sin(a) * r, mx: i, my: i * 2, bodies });
-  }
-  return { format: 1, game: 'Demo', generated: new Date().toISOString(), current: 'demo_0', systems: syms };
-}
-if (PREVIEW) $('demo').onclick = $('demo2').onclick = () => loadData(demoData(), 'DEMO DATA (made up)');
-
-// ------------------------------------------------------------------ labels, overlay markers, render loop
 const labelEls = []; for (let i = 0; i < 40; i++) { const d = document.createElement('div'); $('labels').appendChild(d); labelEls.push(d); }
 function place(el, i) { el.style.display = 'block'; el.style.left = sx[i] + 'px'; el.style.top = sy[i] + 'px'; }
 
@@ -508,16 +476,13 @@ function frame(t) {
     dirty = false;
     project();
     renderer.render(scene, camera);
-    // hover
     hoverIdx = ptr.inside && !ptr.down ? pick(ptr.x, ptr.y) : -1;
     const hv = $('hover'), tip = $('tip');
     if (hoverIdx >= 0) { place(hv, hoverIdx); tip.innerHTML = tipFor(hoverIdx); tip.style.display = 'block'; tip.style.left = Math.min(innerWidth - tip.offsetWidth - 8, ptr.x + 16) + 'px'; tip.style.top = Math.min(innerHeight - tip.offsetHeight - 8, ptr.y + 16) + 'px'; canvas.style.cursor = 'pointer'; }
     else { hv.style.display = 'none'; tip.style.display = 'none'; canvas.style.cursor = 'default'; }
-    // selection / home markers
     const si = selId ? S.findIndex(s => s.id === selId) : -1, hi = homeId ? S.findIndex(s => s.id === homeId) : -1;
     if (si >= 0 && sv[si]) place($('sel'), si); else $('sel').style.display = 'none';
     if (hi >= 0 && sv[hi]) place($('home'), hi); else $('home').style.display = 'none';
-    // labels: the stars nearest to the view centre (plus selection, home and route stops)
     let used = 0;
     if ($('names').checked) {
       const c = controls.target, near = [];
