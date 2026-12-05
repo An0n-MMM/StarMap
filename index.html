@@ -255,6 +255,11 @@ function recolour() {
   if (mode === 'dist') for (const s of S) maxD = Math.max(maxD, homeDist(s));
   if (mode === 'cnt') for (const s of S) maxN = Math.max(maxN, s.nb);
   const c = new THREE.Color();
+  let focus = null;
+  if (selId) {
+    focus = new Set();
+    for (const id of [selId, homeId, ...routeIds]) { const k = S.findIndex(x => x.id === id); if (k >= 0) focus.add(k); }
+  }
   for (let i = 0; i < S.length; i++) {
     const s = S[i];
     if (mode === 'cls') c.set(CLS[s.cls] || UNKNOWN);
@@ -262,8 +267,13 @@ function recolour() {
     else c.setHSL(0.08 + 0.5 * (s.nb / maxN), 0.8, 0.6);
     col[i*3] = c.r; col[i*3+1] = c.g; col[i*3+2] = c.b;
     const ok = !match || match[i];
-    size[i] = (CLS_SIZE[s.cls] || 0.9) * (ok ? 1 : 0.7) * (match && ok ? 1.5 : 1) * sizeBase;
-    alpha[i] = ok ? 1.0 : 0.14;
+    let sz = (CLS_SIZE[s.cls] || 0.9) * (ok ? 1 : 0.7) * (match && ok ? 1.5 : 1), al = ok ? 1.0 : 0.14;
+    if (focus) {
+      if (focus.has(i)) { sz = Math.max(sz, 1) * 1.8; al = 1.0; }
+      else { sz *= 0.6; al = ok && match ? 0.12 : 0.05; }
+    }
+    size[i] = sz * sizeBase;
+    alpha[i] = al;
   }
   geo.attributes.color.needsUpdate = geo.attributes.size.needsUpdate = geo.attributes.alpha.needsUpdate = true;
   dirty = true;
@@ -370,8 +380,9 @@ function select(id) {
   const s = byId.get(id); if (!s) return;
   selId = id; fly(s); showInfo(s);
   if (routeIds.length) showRoute();
+  recolour();
 }
-function deselect() { selId = ''; $('right').classList.add('hidden'); clearRoute(); dirty = true; }
+function deselect() { selId = ''; $('right').classList.add('hidden'); clearRoute(); recolour(); dirty = true; }
 
 function gravHtml(g) {
   const col = g < 0.5 ? '#9ab8ff' : g <= 1.5 ? '#7dff9a' : '#ff8a7a';
@@ -432,15 +443,15 @@ function findRoute(fromId, toId, range) {
   const path = []; for (let i = b; i !== -1; i = prev[i]) path.push(S[i].id);
   return path.reverse();
 }
-function clearRoute() { if (routeLine) { scene.remove(routeLine); routeLine.geometry.dispose(); routeLine = null; } routeIds = []; dirty = true; }
+function clearRoute() { if (routeLine) { scene.remove(routeLine); routeLine.geometry.dispose(); routeLine = null; } routeIds = []; recolour(); dirty = true; }
 function showRoute() {
   const out = $('routeOut'), range = +$('range').value || 20;
   const path = findRoute(homeId, selId, range);
   if (routeLine) { scene.remove(routeLine); routeLine.geometry.dispose(); routeLine = null; }
-  if (!path) { routeIds = []; if (out) out.innerHTML = `<span style="color:#ff8a7a">No chain of jumps of ${range} ly or less reaches this system in the loaded data.</span>`; dirty = true; return; }
-  routeIds = path;
+  if (!path) { routeIds = []; recolour(); if (out) out.innerHTML = `<span style="color:#ff8a7a">No chain of jumps of ${range} ly or less reaches this system in the loaded data.</span>`; dirty = true; return; }
+  routeIds = path; recolour();
   const pts = path.map(id => new THREE.Vector3(...wp(byId.get(id))));
-  routeLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x66e0ff }));
+  routeLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x66e0ff, depthTest: false }));
   scene.add(routeLine);
   let total = 0; for (let i = 1; i < pts.length; i++) total += pts[i].distanceTo(pts[i - 1]);
   if (out) out.innerHTML = `Route: <b>${path.length - 1}</b> jump${path.length === 2 ? '' : 's'}, ${total.toFixed(1)} ly<br>` + path.map(id => esc(byId.get(id).name)).join(' &rarr; ');
