@@ -60,6 +60,10 @@
   .legend span { display:inline-block; margin:2px 8px 2px 0; font-size:12px; }
   .legend i { display:inline-block; width:9px; height:9px; border-radius:50%; margin-right:4px; vertical-align:middle; }
   .x { float:right; }
+  body.perf .panel { backdrop-filter:none; }
+  details > summary { cursor:pointer; margin:4px 0; }
+  .lMsg { min-height:1em; word-break:break-word; }
+  #welcomeLoad { margin-top:10px; text-align:left; }
   @media (max-width:760px) { #menuBtn.open { left:auto; right:12px; } #right { top:auto; bottom:12px; max-height:45%; } }
 </style>
 </head>
@@ -74,6 +78,7 @@
 <div id="left" class="panel">
   <div id="hdr"><h1>STARCREST STAR MAP</h1></div>
   <div class="sub" id="stats">No data loaded.</div>
+  <details><summary class="sub">Load a different star map&hellip;</summary><div id="menuLoad"></div></details>
   <hr>
   <div class="row"><input type="text" id="search" placeholder="Search a system, press Enter" autocomplete="off"></div>
   <div id="results"></div>
@@ -99,6 +104,7 @@
   <hr>
   <div class="row"><span>Spread</span><input type="range" id="spread" min="0" max="100" value="60" style="flex:1"><span id="spreadV">60%</span></div>
   <div class="row"><label><input type="checkbox" id="names" checked> names near the view centre</label></div>
+  <div class="row"><label title="Lower resolution, smaller stars, and a lighter view while the camera moves"><input type="checkbox" id="perf"> performance mode</label><span class="sub" id="perfNote"></span></div>
   <div class="row"><label><input type="checkbox" id="grid" checked> grid</label> <button id="up">Up axis: Y</button></div>
   <div class="row"><span>Jump range</span><input type="number" id="range" value="20" min="1" max="500" step="1"><span>ly</span></div>
   <div class="row"><button id="reset">Reset view</button></div>
@@ -109,6 +115,7 @@
 <div id="welcome" class="panel">
   <h1>STARCREST STAR MAP</h1>
   <p id="welcomeMsg">Loading star map&hellip;</p>
+  <div id="welcomeLoad" class="hidden"></div>
 </div>
 
 <script type="module">
@@ -131,6 +138,9 @@ const F = { breath:false, ring:false, type:'', grav:'', body:'', rtype:'', cls:'
 let rankedSet = null;
 let routeLine = null, routeIds = [];
 let dirty = true;
+let perf = false, moving = false, moveTimer = 0, hoverDirty = true, posVer = 0, spreadCache = null, lastHover = 0, ft = 0;
+let idxOf = new Map();
+const ix = id => idxOf.has(id) ? idxOf.get(id) : -1;
 
 const canvas = $('c');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
@@ -142,7 +152,7 @@ camera.position.set(0, 40, 90);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true; controls.dampingFactor = 0.08;
 controls.zoomSpeed = 1.2; controls.screenSpacePanning = true;
-controls.addEventListener('change', () => { dirty = true; });
+controls.addEventListener('change', () => { dirty = true; startMoving(); });
 
 const gridHelper = new THREE.GridHelper(400, 40, 0x2a3a66, 0x151c33);
 gridHelper.material.transparent = true; gridHelper.material.opacity = 0.55;
@@ -150,12 +160,12 @@ scene.add(gridHelper);
 
 const mat = new THREE.ShaderMaterial({
   transparent:true, depthWrite:false, blending:THREE.AdditiveBlending,
-  uniforms:{ uScale:{ value:600 } },
+  uniforms:{ uScale:{ value:600 }, uMax:{ value:46 } },
   vertexShader:`
     attribute float size; attribute vec3 color; attribute float alpha;
-    varying vec3 vC; varying float vA; uniform float uScale;
+    varying vec3 vC; varying float vA; uniform float uScale; uniform float uMax;
     void main(){ vC=color; vA=alpha; vec4 mv=modelViewMatrix*vec4(position,1.0);
-      gl_PointSize=clamp(size*uScale/max(0.001,-mv.z), 2.5, 46.0); gl_Position=projectionMatrix*mv; }`,
+      gl_PointSize=clamp(size*uScale/max(0.001,-mv.z), 2.5, uMax); gl_Position=projectionMatrix*mv; }`,
   fragmentShader:`
     varying vec3 vC; varying float vA;
     void main(){ vec2 d=gl_PointCoord-0.5; float r=length(d); if(r>0.5) discard;
@@ -190,6 +200,7 @@ function normalise(json) {
     if (raw == null || !isFinite(raw.x) || !isFinite(raw.y) || !isFinite(raw.z)) continue;
     const s = { id: String(raw.id ?? raw.name), name: String(raw.name ?? raw.id), cls: clsLetter(raw.cls), clsFull: raw.cls || '',
                 x:+raw.x, y:+raw.y, z:+raw.z, mx: raw.mx ?? null, my: raw.my ?? null, bodies: Array.isArray(raw.bodies) ? raw.bodies : [] };
+    s.lname = s.name.toLowerCase();
     s.nb = s.bodies.filter(b => !b.d).length;
     s.mn = s.bodies.length - s.nb;
     s.br = s.bodies.filter(b => b.b).length;
@@ -204,13 +215,14 @@ function loadData(json, label) {
   const d = normalise(json);
   if (!d.systems.length) throw new Error('No systems with positions found in that file.');
   S = d.systems; byId = new Map(S.map(s => [s.id, s]));
+  idxOf = new Map(); S.forEach((s, i) => { if (!idxOf.has(s.id)) idxOf.set(s.id, i); }); spreadCache = null;
   homeId = ''; try { homeId = localStorage.getItem('scHome') || ''; } catch (e) {}
   if (d.current && byId.has(d.current)) homeId = d.current; else if (!byId.has(homeId)) homeId = S[0].id;
   selId = ''; routeIds = []; clearRoute();
   const types = [...new Set(S.flatMap(s => [...s.types]))].filter(Boolean).sort();
   $('fType').innerHTML = '<option value="">any</option>' + types.map(t => `<option value="${t}">${pretty(t)}</option>`).join('');
   F.type = ''; F.grav = ''; $('fGrav').value = ''; F.need.clear(); F.ban.clear(); buildTypeChips(types);
-  buildPoints(); applyFilters(); updateLegend();
+  buildPoints(); autoPerf(); applyFilters(); updateLegend();
   $('welcome').classList.add('hidden'); $('right').classList.add('hidden');
   const h = byId.get(homeId);
   $('stats').textContent = `${S.length} systems${label ? ' - ' + label : ''}` + (d.meta.generated ? ` - scanned ${String(d.meta.generated).slice(0,10)}` : '');
@@ -226,36 +238,45 @@ function buildPoints() {
   geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
   geo.setAttribute('size', new THREE.BufferAttribute(new Float32Array(n), 1));
   geo.setAttribute('alpha', new THREE.BufferAttribute(new Float32Array(n), 1));
+  const order = new Uint32Array(n);
+  for (let i = 0; i < n; i++) order[i] = i;
+  for (let i = n - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
+  geo.setIndex(new THREE.BufferAttribute(order, 1));
   points = new THREE.Points(geo, mat); points.frustumCulled = false;
   scene.add(points);
   setPositions(); recolour();
 }
 
 let spread = 0.6;
+function buildSpreadCache() {
+  const n = S.length, X = new Float64Array(n), Y = new Float64Array(n), Z = new Float64Array(n);
+  for (let i = 0; i < n; i++) { const p = wp(S[i]); X[i] = p[0]; Y[i] = p[1]; Z[i] = p[2]; }
+  let cx = 0, cz = 0;
+  for (let i = 0; i < n; i++) { cx += X[i]; cz += Z[i]; }
+  cx /= n; cz /= n;
+  const r = new Float64Array(n), a = new Float64Array(n);
+  let rmax = 0;
+  for (let i = 0; i < n; i++) { const dx = X[i] - cx, dz = Z[i] - cz; r[i] = Math.hypot(dx, dz); a[i] = Math.atan2(dz, dx); if (r[i] > rmax) rmax = r[i]; }
+  const byR = Array.from({ length: n }, (_, i) => i).sort((u, v) => r[u] - r[v]);
+  const byA = Array.from({ length: n }, (_, i) => i).sort((u, v) => a[u] - a[v]);
+  const rr = new Float64Array(n), dA = new Float64Array(n);
+  byR.forEach((id, k) => { rr[id] = rmax * Math.sqrt((k + 0.5) / n); });
+  byA.forEach((id, k) => { let d = (-Math.PI + 2 * Math.PI * (k + 0.5) / n) - a[id]; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; dA[id] = d; });
+  return { X, Y, Z, cx, cz, r, a, rr, dA };
+}
 function setPositions() {
-  const n = S.length, P = new Array(n);
-  for (let i = 0; i < n; i++) P[i] = wp(S[i]);
+  const n = S.length;
+  if (!spreadCache || spreadCache.X.length !== n) spreadCache = buildSpreadCache();
+  const c = spreadCache;
   if (spread > 0 && n > 2) {
-    let cx = 0, cz = 0;
-    for (const p of P) { cx += p[0]; cz += p[2]; }
-    cx /= n; cz /= n;
-    const r = new Float64Array(n), a = new Float64Array(n);
-    let rmax = 0;
-    for (let i = 0; i < n; i++) { const dx = P[i][0] - cx, dz = P[i][2] - cz; r[i] = Math.hypot(dx, dz); a[i] = Math.atan2(dz, dx); if (r[i] > rmax) rmax = r[i]; }
-    const byR = Array.from({ length: n }, (_, i) => i).sort((u, v) => r[u] - r[v]);
-    const byA = Array.from({ length: n }, (_, i) => i).sort((u, v) => a[u] - a[v]);
-    const rr = new Float64Array(n), aa = new Float64Array(n);
-    byR.forEach((id, k) => { rr[id] = rmax * Math.sqrt((k + 0.5) / n); });
-    byA.forEach((id, k) => { aa[id] = -Math.PI + 2 * Math.PI * (k + 0.5) / n; });
     for (let i = 0; i < n; i++) {
-      const nr = r[i] + (rr[i] - r[i]) * spread;
-      let d = aa[i] - a[i]; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI;
-      const na = a[i] + d * spread * 0.8;
-      P[i] = [cx + nr * Math.cos(na), P[i][1], cz + nr * Math.sin(na)];
+      const nr = c.r[i] + (c.rr[i] - c.r[i]) * spread, na = c.a[i] + c.dA[i] * spread * 0.8;
+      pos[i*3] = c.cx + nr * Math.cos(na); pos[i*3+1] = c.Y[i]; pos[i*3+2] = c.cz + nr * Math.sin(na);
     }
+  } else {
+    for (let i = 0; i < n; i++) { pos[i*3] = c.X[i]; pos[i*3+1] = c.Y[i]; pos[i*3+2] = c.Z[i]; }
   }
-  for (let i = 0; i < n; i++) { const p = P[i]; pos[i*3] = p[0]; pos[i*3+1] = p[1]; pos[i*3+2] = p[2]; }
-  geo.attributes.position.needsUpdate = true; dirty = true;
+  geo.attributes.position.needsUpdate = true; posVer++; dirty = true;
 }
 
 function homeDist(s) { const h = byId.get(homeId); return h ? Math.hypot(s.x-h.x, s.y-h.y, s.z-h.z) : 0; }
@@ -275,7 +296,7 @@ function recolour() {
   let focus = null;
   if (selId) {
     focus = new Set();
-    for (const id of [selId, homeId, ...routeIds]) { const k = S.findIndex(x => x.id === id); if (k >= 0) focus.add(k); }
+    for (const id of [selId, homeId, ...routeIds]) { const k = ix(id); if (k >= 0) focus.add(k); }
   }
   for (let i = 0; i < S.length; i++) {
     const s = S[i];
@@ -395,8 +416,8 @@ $('fGrav').onchange = e => { F.grav = e.target.value; applyFilters(); };
 $('fBody').onchange = e => { F.body = e.target.value; applyFilters(); };
 $('fRtype').onchange = e => { F.rtype = e.target.value; applyFilters(); };
 $('fCls').onchange = e => { F.cls = e.target.value; applyFilters(); };
-$('fDist').oninput = e => { F.dist = Math.max(0, +e.target.value || 0); applyFilters(); };
-$('fMin').oninput = e => { F.minb = Math.max(0, +e.target.value || 0); applyFilters(); };
+$('fDist').oninput = e => { F.dist = Math.max(0, +e.target.value || 0); applyLater(); };
+$('fMin').oninput = e => { F.minb = Math.max(0, +e.target.value || 0); applyLater(); };
 $('fClear').onclick = () => {
   Object.assign(F, { breath:false, ring:false, type:'', grav:'', body:'', rtype:'', cls:'', dist:0, minb:0, rmin:0, rmax:0, rank:'', top:10 });
   F.need.clear(); F.ban.clear(); buildTypeChips([...new Set(S.flatMap(s => [...s.types]))].filter(Boolean).sort());
@@ -405,20 +426,41 @@ $('fClear').onclick = () => {
   $('fDist').value = ''; $('fMin').value = ''; $('fRmin').value = ''; $('fRmax').value = ''; $('fRank').value = ''; $('fTop').value = 10;
   applyFilters();
 };
-$('fRmin').oninput = e => { F.rmin = Math.max(0, +e.target.value || 0); applyFilters(); };
-$('fRmax').oninput = e => { F.rmax = Math.max(0, +e.target.value || 0); applyFilters(); };
+$('fRmin').oninput = e => { F.rmin = Math.max(0, +e.target.value || 0); applyLater(); };
+$('fRmax').oninput = e => { F.rmax = Math.max(0, +e.target.value || 0); applyLater(); };
 $('fRank').onchange = e => { F.rank = e.target.value; applyFilters(); };
-$('fTop').oninput = e => { F.top = Math.min(200, Math.max(1, Math.floor(+e.target.value) || 1)); applyFilters(); };
+$('fTop').oninput = e => { F.top = Math.min(200, Math.max(1, Math.floor(+e.target.value) || 1)); applyLater(); };
+function applyLater() { clearTimeout(ft); ft = setTimeout(applyFilters, perf ? 300 : 80); }
 $('colorBy').onchange = () => { recolour(); updateLegend(); };
 $('grid').onchange = e => { gridHelper.visible = e.target.checked; dirty = true; };
 $('names').onchange = () => { dirty = true; };
+const MOVE_BUDGET = 150000;
+function setLOD(frac) { if (!geo) return; geo.setDrawRange(0, frac >= 1 ? Infinity : Math.max(1000, Math.floor(S.length * frac))); }
+function startMoving() {
+  if (!perf || !geo) return;
+  if (!moving) { moving = true; setLOD(S.length > MOVE_BUDGET ? MOVE_BUDGET / S.length : 1); }
+  clearTimeout(moveTimer);
+  moveTimer = setTimeout(() => { moving = false; setLOD(1); dirty = true; }, 160);
+}
+function setPerf(on) {
+  perf = on; document.body.classList.toggle('perf', on); $('perf').checked = on;
+  renderer.setPixelRatio(on ? 1 : Math.min(devicePixelRatio, 2));
+  mat.uniforms.uMax.value = on ? 16 : 46;
+  moving = false; clearTimeout(moveTimer); setLOD(1); resize();
+}
+function autoPerf() {
+  let pref = null; try { pref = localStorage.getItem('scPerf'); } catch (e) {}
+  const want = pref === '1' ? true : pref === '0' ? false : S.length >= 50000;
+  setPerf(want);
+  $('perfNote').textContent = pref === null && want ? 'auto-on: large map' : '';
+}
+$('perf').onchange = e => { try { localStorage.setItem('scPerf', e.target.checked ? '1' : '0'); } catch (_) {} $('perfNote').textContent = ''; setPerf(e.target.checked); };
 $('spread').oninput = e => { spread = e.target.value / 100; $('spreadV').textContent = e.target.value + '%'; setPositions(); if (selId) showRoute(); };
-$('up').onclick = () => { upAxis = upAxis === 'y' ? 'z' : 'y'; $('up').textContent = 'Up axis: ' + upAxis.toUpperCase(); setPositions(); if (selId) showRoute(); fitView(byId.get(homeId)); };
+$('up').onclick = () => { upAxis = upAxis === 'y' ? 'z' : 'y'; spreadCache = null; $('up').textContent = 'Up axis: ' + upAxis.toUpperCase(); setPositions(); if (selId) showRoute(); fitView(byId.get(homeId)); };
 
 function fitView(focus) {
   if (!S.length) return;
-  const box = new THREE.Box3();
-  for (let i = 0; i < S.length; i++) box.expandByPoint(new THREE.Vector3(pos[i*3], pos[i*3+1], pos[i*3+2]));
+  const box = new THREE.Box3().setFromBufferAttribute(geo.attributes.position);
   const r = Math.max(5, box.getBoundingSphere(new THREE.Sphere()).radius);
   sizeBase = Math.max(0.3, r / 60);
   gridHelper.scale.setScalar(Math.max(0.2, r / 150)); gridHelper.position.y = box.min.y;
@@ -441,15 +483,41 @@ $('reset').onclick = () => fitView(byId.get(homeId));
 
 const ptr = { x: -1, y: -1, inside: false, down: false, moved: 0, sx: 0, sy: 0 };
 let hoverIdx = -1;
-const _v = new THREE.Vector3();
+const _m = new THREE.Matrix4(), lastM = new Float32Array(16);
+let lastVer = -1, lastW = 0, lastH = 0, lastN = 0;
 function project() {
-  const w = innerWidth, h = innerHeight;
-  camera.updateMatrixWorld(); 
-  for (let i = 0; i < S.length; i++) {
-    _v.set(pos[i*3], pos[i*3+1], pos[i*3+2]).project(camera);
-    sv[i] = (_v.z > -1 && _v.z < 1) ? 1 : 0;
-    sx[i] = (_v.x * 0.5 + 0.5) * w; sy[i] = (-_v.y * 0.5 + 0.5) * h;
+  camera.updateMatrixWorld();
+  _m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const e = _m.elements, w = innerWidth, h = innerHeight, n = S.length;
+  if (posVer === lastVer && w === lastW && h === lastH && n === lastN) {
+    let same = true;
+    for (let k = 0; k < 16; k++) if (e[k] !== lastM[k]) { same = false; break; }
+    if (same) return;
   }
+  lastM.set(e); lastVer = posVer; lastW = w; lastH = h; lastN = n;
+  const hw = w * 0.5, hh = h * 0.5;
+  for (let i = 0; i < n; i++) {
+    const x = pos[i*3], y = pos[i*3+1], z = pos[i*3+2];
+    const cw = e[3]*x + e[7]*y + e[11]*z + e[15];
+    if (cw <= 0) { sv[i] = 0; continue; }
+    const nz = (e[2]*x + e[6]*y + e[10]*z + e[14]) / cw;
+    if (nz <= -1 || nz >= 1) { sv[i] = 0; continue; }
+    sv[i] = 1;
+    sx[i] = (e[0]*x + e[4]*y + e[8]*z + e[12]) / cw * hw + hw;
+    sy[i] = -(e[1]*x + e[5]*y + e[9]*z + e[13]) / cw * hh + hh;
+  }
+}
+function projOne(i) {
+  camera.updateMatrixWorld();
+  _m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+  const e = _m.elements, hw = innerWidth * 0.5, hh = innerHeight * 0.5;
+  const x = pos[i*3], y = pos[i*3+1], z = pos[i*3+2];
+  const cw = e[3]*x + e[7]*y + e[11]*z + e[15];
+  const nz = cw > 0 ? (e[2]*x + e[6]*y + e[10]*z + e[14]) / cw : 2;
+  if (nz <= -1 || nz >= 1) { sv[i] = 0; return; }
+  sv[i] = 1;
+  sx[i] = (e[0]*x + e[4]*y + e[8]*z + e[12]) / cw * hw + hw;
+  sy[i] = -(e[1]*x + e[5]*y + e[9]*z + e[13]) / cw * hh + hh;
 }
 function pick(px, py) {
   let best = -1, bd = 15 * 15;
@@ -468,8 +536,8 @@ function tipFor(i) {
 }
 function esc(t) { return String(t).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c])); }
 
-canvas.addEventListener('pointermove', e => { ptr.x = e.clientX; ptr.y = e.clientY; ptr.inside = true; if (ptr.down) ptr.moved = Math.max(ptr.moved, Math.hypot(e.clientX - ptr.sx, e.clientY - ptr.sy)); dirty = true; });
-canvas.addEventListener('pointerleave', () => { ptr.inside = false; dirty = true; });
+canvas.addEventListener('pointermove', e => { ptr.x = e.clientX; ptr.y = e.clientY; ptr.inside = true; if (ptr.down) ptr.moved = Math.max(ptr.moved, Math.hypot(e.clientX - ptr.sx, e.clientY - ptr.sy)); hoverDirty = true; });
+canvas.addEventListener('pointerleave', () => { ptr.inside = false; hoverDirty = true; });
 canvas.addEventListener('pointerdown', e => { ptr.down = true; ptr.moved = 0; ptr.sx = e.clientX; ptr.sy = e.clientY; ptr.x = e.clientX; ptr.y = e.clientY; });
 canvas.addEventListener('pointerup', e => {
   ptr.down = false;
@@ -522,7 +590,7 @@ function showInfo(s) {
 function findRoute(fromId, toId, range) {
   const cell = Math.max(1, range), key = (a, b, c) => a + ',' + b + ',' + c, g = new Map();
   S.forEach((s, i) => { const k = key(Math.floor(s.x / cell), Math.floor(s.y / cell), Math.floor(s.z / cell)); (g.get(k) || g.set(k, []).get(k)).push(i); });
-  const a = S.findIndex(s => s.id === fromId), b = S.findIndex(s => s.id === toId);
+  const a = ix(fromId), b = ix(toId);
   if (a < 0 || b < 0) return null;
   const prev = new Int32Array(S.length).fill(-2); prev[a] = -1;
   let q = [a];
@@ -563,7 +631,16 @@ $('range').onchange = () => { const had = routeIds.length > 0; if (selId) showIn
 $('search').oninput = () => {
   const q = $('search').value.trim().toLowerCase(), res = $('results');
   if (!q || !S.length) { res.innerHTML = ''; return; }
-  const found = S.filter(s => s.name.toLowerCase().includes(q)).sort((a, b) => (a.name.toLowerCase().startsWith(q) ? 0 : 1) - (b.name.toLowerCase().startsWith(q) ? 0 : 1) || homeDist(a) - homeDist(b)).slice(0, 8);
+  const found = [], kk = [];
+  for (const s of S) {
+    if (!s.lname.includes(q)) continue;
+    const k = (s.lname.startsWith(q) ? 0 : 1e9) + homeDist(s);
+    if (found.length < 8 || k < kk[kk.length - 1]) {
+      let j = found.length; while (j > 0 && kk[j - 1] > k) j--;
+      found.splice(j, 0, s); kk.splice(j, 0, k);
+      if (found.length > 8) { found.pop(); kk.pop(); }
+    }
+  }
   res.innerHTML = found.map(s => `<button data-id="${esc(s.id)}">${esc(s.name)} <span class="sub">${s.cls} &middot; ${homeDist(s).toFixed(1)} ly</span></button>`).join('') || '<div class="sub">No match.</div>';
   res.querySelectorAll('button').forEach(b => b.onclick = () => { select(b.dataset.id); res.innerHTML = ''; if (innerWidth < 760) setMenu(false); });
 };
@@ -574,7 +651,32 @@ $('menuBtn').onclick = () => setMenu(!$('left').classList.contains('open'));
 addEventListener('keydown', e => { if (e.key === 'm' || e.key === 'M') { if (document.activeElement && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return; setMenu(!$('left').classList.contains('open')); } });
 
 const DATA_FILE = 'StarcrestStarmap.json';
-async function readBody(r, name) {
+const LFS_MSG = 'That link returned a Git LFS pointer stub instead of the real data. Use a github.com/.../blob/... or media.githubusercontent.com link (this page tries that automatically), or host the file somewhere that serves the real bytes.';
+
+function setStatus(msg, isErr) {
+  $('welcomeMsg').textContent = msg || '';
+  document.querySelectorAll('.lMsg').forEach(el => { el.textContent = msg || ''; el.style.color = isErr ? 'var(--bad)' : ''; });
+}
+const tick = () => new Promise(res => setTimeout(res, 20));
+
+async function parseBlob(blob, name) {
+  const head = new Uint8Array(await blob.slice(0, 2).arrayBuffer());
+  const isGz = /\.gz$/i.test(name) || (head[0] === 0x1f && head[1] === 0x8b);
+  if (!isGz && /^version https:\/\/git-lfs/.test(await blob.slice(0, 64).text())) { const e = new Error(LFS_MSG); e.lfs = true; throw e; }
+  if (isGz) {
+    if (typeof DecompressionStream === 'undefined') throw new Error('This browser cannot open .gz files. Unzip it first, or use a current Chrome, Edge, Firefox or Safari.');
+    blob = await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).blob();
+  }
+  setStatus('Parsing ' + (blob.size / 1048576).toFixed(0) + ' MB…'); await tick();
+  const text = await blob.text();
+  if (/^version https:\/\/git-lfs/.test(text.slice(0, 64))) { const e = new Error(LFS_MSG); e.lfs = true; throw e; }
+  try { return JSON.parse(text); }
+  catch (e) { throw new Error(/^\s*</.test(text) ? 'That link returned a web page, not JSON. Use the direct/raw file link.' : 'Not valid JSON: ' + e.message); }
+}
+
+async function fetchBlob(url) {
+  const r = await fetch(url, { cache: 'no-cache' });
+  if (!r.ok) { const e = new Error('HTTP ' + r.status + ' for ' + url); e.status = r.status; throw e; }
   const total = r.headers.get('content-encoding') ? 0 : (+r.headers.get('content-length') || 0);
   const chunks = []; let got = 0;
   if (r.body && r.body.getReader) {
@@ -582,33 +684,135 @@ async function readBody(r, name) {
     for (;;) {
       const { done, value } = await rd.read(); if (done) break;
       chunks.push(value); got += value.length;
-      $('welcomeMsg').textContent = 'Downloading star map… ' + (total && got <= total ? Math.round(100 * got / total) + '%' : (got / 1048576).toFixed(1) + ' MB');
+      setStatus('Downloading star map… ' + (total && got <= total ? Math.round(100 * got / total) + '%' : (got / 1048576).toFixed(1) + ' MB'));
     }
   } else chunks.push(new Uint8Array(await r.arrayBuffer()));
-  $('welcomeMsg').textContent = 'Parsing…';
-  await new Promise(res => setTimeout(res, 20));
-  let blob = new Blob(chunks);
-  const gz = /\.gz$/i.test(name) || (chunks[0] && chunks[0][0] === 0x1f && chunks[0][1] === 0x8b);
-  if (gz) blob = await new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).blob();
-  return JSON.parse(await blob.text());
+  return new Blob(chunks);
 }
+
+function urlCandidates(input) {
+  let u; try { u = new URL(input, location.href); } catch (e) { throw new Error('That does not look like a valid link.'); }
+  let m;
+  if (u.hostname === 'github.com' && (m = u.pathname.match(/^\/([^/]+)\/([^/]+)\/(?:blob|raw)\/(.+)$/)))
+    return [`https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}`, `https://media.githubusercontent.com/media/${m[1]}/${m[2]}/${m[3]}`];
+  if (u.hostname === 'raw.githubusercontent.com' && (m = u.pathname.match(/^\/([^/]+)\/([^/]+)\/(.+)$/)))
+    return [u.origin + u.pathname, `https://media.githubusercontent.com/media/${m[1]}/${m[2]}/${m[3]}`];
+  return [u.href];
+}
+async function jsonFromUrl(input) {
+  let lastErr;
+  for (const c of urlCandidates(input)) {
+    try { return await parseBlob(await fetchBlob(c), c); } catch (e) { lastErr = e; }
+  }
+  if (lastErr instanceof TypeError) lastErr = new Error('The browser could not fetch that link (blocked by CORS or offline). GitHub raw/media links work; Dropbox, Google Drive and GitHub Release downloads usually do not.');
+  throw lastErr;
+}
+
+function mergeJson(list) {
+  if (list.length === 1) return list[0];
+  const systems = []; let meta = {};
+  for (const j of list) {
+    const arr = Array.isArray(j) ? j : (j && j.systems);
+    if (Array.isArray(arr)) for (const s of arr) systems.push(s);
+    if (j && !Array.isArray(j)) meta = { ...j, ...meta };
+  }
+  meta.systems = systems;
+  return meta;
+}
+async function doLoad(label, getJsons) {
+  try {
+    setStatus('Loading ' + label + '…');
+    const list = await getJsons();
+    setStatus('Building map…'); await tick();
+    loadData(mergeJson(list), label);
+    setStatus('');
+    return true;
+  } catch (e) { console.error(e); setStatus(e.message || String(e), true); return false; }
+}
+function loadFiles(files) {
+  files = [...files]; if (!files.length) return;
+  const label = files.length === 1 ? files[0].name : files.length + ' files';
+  return doLoad(label, async () => { const out = []; for (const f of files) { setStatus('Reading ' + f.name + '…'); out.push(await parseBlob(f, f.name)); } return out; });
+}
+function loadUrls(text) {
+  const urls = String(text).split(/[\s,]+/).filter(Boolean); if (!urls.length) return;
+  const label = urls.length === 1 ? urls[0].split('/').pop().split('?')[0] || 'link' : urls.length + ' links';
+  return doLoad(label, async () => { const out = []; for (const u of urls) out.push(await jsonFromUrl(u)); return out; })
+    .then(ok => { if (ok) try { localStorage.setItem('scUrl', text); } catch (e) {} return ok; });
+}
+function makeLoader(box) {
+  let last = ''; try { last = localStorage.getItem('scUrl') || ''; } catch (e) {}
+  box.innerHTML = `
+    <div class="row"><button class="lFile">Load from file&hellip;</button><span class="sub">or drop a file on this page</span><input type="file" class="lPick" accept=".json,.gz,application/json,application/gzip" multiple hidden></div>
+    <div class="row"><input type="text" class="lUrl" placeholder="Link to .json or .json.gz (several: separate with spaces)" autocomplete="off"><button class="lGo">Load</button></div>
+    <div class="sub lMsg"></div>`;
+  const pick = box.querySelector('.lPick'), url = box.querySelector('.lUrl');
+  url.value = last;
+  box.querySelector('.lFile').onclick = () => pick.click();
+  pick.onchange = () => { loadFiles(pick.files); pick.value = ''; };
+  box.querySelector('.lGo').onclick = () => loadUrls(url.value);
+  url.onkeydown = e => { if (e.key === 'Enter') loadUrls(url.value); };
+}
+makeLoader($('menuLoad')); makeLoader($('welcomeLoad'));
+addEventListener('dragover', e => { e.preventDefault(); });
+addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer && e.dataTransfer.files.length) loadFiles(e.dataTransfer.files); });
+
 async function tryAuto() {
+  const q = new URLSearchParams(location.search), param = q.get('data') || q.get('url');
+  if (param) { const ok = await loadUrls(param); if (!ok) $('welcomeLoad').classList.remove('hidden'); return; }
   let err = '';
   for (const f of [DATA_FILE, DATA_FILE + '.gz', 'starmap.json']) {
-    let r;
-    try { r = await fetch(f, { cache: 'no-cache' }); } catch (e) { continue; }
-    if (!r.ok) continue;
+    let blob;
+    try { blob = await fetchBlob(f); } catch (e) { if (!e.status) err = err || ''; continue; }
     let json;
-    try { json = await readBody(r, f); } catch (e) { err = 'Could not read ' + f + ': ' + e.message; continue; }
-    try { return loadData(json, f); } catch (e) { console.error(e); $('welcomeMsg').textContent = 'Could not display the star map: ' + e.message; return; }
+    try { json = await parseBlob(blob, f); } catch (e) { err = 'Could not read ' + f + ': ' + e.message; continue; }
+    try { loadData(json, f); setStatus(''); return; } catch (e) { console.error(e); err = 'Could not display the star map: ' + e.message; break; }
   }
-  $('welcomeMsg').textContent = err || 'No star map has been published yet. Check back later.';
+  $('welcomeLoad').classList.remove('hidden');
+  setStatus(err || 'No star map is published here. Load one from a file or a link.', !!err);
 }
 
 const labelEls = []; for (let i = 0; i < 40; i++) { const d = document.createElement('div'); $('labels').appendChild(d); labelEls.push(d); }
 function place(el, i) { el.style.display = 'block'; el.style.left = sx[i] + 'px'; el.style.top = sy[i] + 'px'; }
 
-function frame(t) {
+function hideTransient() {
+  $('hover').style.display = 'none'; $('tip').style.display = 'none'; canvas.style.cursor = 'default';
+  for (const el of labelEls) el.style.display = 'none';
+}
+function updateOverlays(fast) {
+  const si = selId ? ix(selId) : -1, hi = homeId ? ix(homeId) : -1;
+  if (fast) { if (si >= 0) projOne(si); if (hi >= 0) projOne(hi); }
+  if (si >= 0 && sv[si]) place($('sel'), si); else $('sel').style.display = 'none';
+  if (hi >= 0 && sv[hi]) place($('home'), hi); else $('home').style.display = 'none';
+  return [si, hi];
+}
+function updateHover() {
+  hoverIdx = ptr.inside && !ptr.down ? pick(ptr.x, ptr.y) : -1;
+  const hv = $('hover'), tip = $('tip');
+  if (hoverIdx >= 0) { place(hv, hoverIdx); tip.innerHTML = tipFor(hoverIdx); tip.style.display = 'block'; tip.style.left = Math.min(innerWidth - tip.offsetWidth - 8, ptr.x + 16) + 'px'; tip.style.top = Math.min(innerHeight - tip.offsetHeight - 8, ptr.y + 16) + 'px'; canvas.style.cursor = 'pointer'; }
+  else { hv.style.display = 'none'; tip.style.display = 'none'; canvas.style.cursor = 'default'; }
+}
+function updateLabels(si, hi) {
+  let used = 0;
+  if ($('names').checked) {
+    const c = controls.target, K = 16, best = [], bd = [];
+    for (let i = 0; i < S.length; i++) {
+      if (!sv[i] || (match && !match[i])) continue;
+      const dx = pos[i*3] - c.x, dy = pos[i*3+1] - c.y, dz = pos[i*3+2] - c.z, d = dx*dx + dy*dy + dz*dz;
+      if (best.length < K || d < bd[bd.length - 1]) {
+        let j = best.length; while (j > 0 && bd[j - 1] > d) j--;
+        best.splice(j, 0, i); bd.splice(j, 0, d);
+        if (best.length > K) { best.pop(); bd.pop(); }
+      }
+    }
+    const want = new Set(routeIds.map(ix)); if (si >= 0) want.add(si); if (hi >= 0) want.add(hi);
+    for (const i of best) { if (want.size >= 16) break; want.add(i); }
+    for (const i of want) { if (i < 0 || !sv[i] || used >= labelEls.length) continue; labelEls[used].textContent = S[i].name; place(labelEls[used], i); used++; }
+  }
+  for (let k = used; k < labelEls.length; k++) labelEls[k].style.display = 'none';
+}
+
+function frame() {
   requestAnimationFrame(frame);
   if (flyTo) {
     const k = Math.min(1, (performance.now() - flyTo.t0) / 700), e = k * k * (3 - 2 * k);
@@ -617,32 +821,19 @@ function frame(t) {
     if (k >= 1) flyTo = null; dirty = true;
   }
   if (controls.update()) dirty = true;
-  if (!points) { return; }
+  if (!points) return;
+  const quiet = !(perf && moving);
   if (dirty) {
-    dirty = false;
-    project();
+    dirty = false; hoverDirty = true;
     renderer.render(scene, camera);
-    hoverIdx = ptr.inside && !ptr.down ? pick(ptr.x, ptr.y) : -1;
-    const hv = $('hover'), tip = $('tip');
-    if (hoverIdx >= 0) { place(hv, hoverIdx); tip.innerHTML = tipFor(hoverIdx); tip.style.display = 'block'; tip.style.left = Math.min(innerWidth - tip.offsetWidth - 8, ptr.x + 16) + 'px'; tip.style.top = Math.min(innerHeight - tip.offsetHeight - 8, ptr.y + 16) + 'px'; canvas.style.cursor = 'pointer'; }
-    else { hv.style.display = 'none'; tip.style.display = 'none'; canvas.style.cursor = 'default'; }
-    const si = selId ? S.findIndex(s => s.id === selId) : -1, hi = homeId ? S.findIndex(s => s.id === homeId) : -1;
-    if (si >= 0 && sv[si]) place($('sel'), si); else $('sel').style.display = 'none';
-    if (hi >= 0 && sv[hi]) place($('home'), hi); else $('home').style.display = 'none';
-    let used = 0;
-    if ($('names').checked) {
-      const c = controls.target, near = [];
-      for (let i = 0; i < S.length; i++) {
-        if (!sv[i] || (match && !match[i])) continue;
-        const dx = pos[i*3] - c.x, dy = pos[i*3+1] - c.y, dz = pos[i*3+2] - c.z;
-        near.push([dx*dx + dy*dy + dz*dz, i]);
-      }
-      near.sort((a, b) => a[0] - b[0]);
-      const want = new Set(routeIds.map(id => S.findIndex(s => s.id === id))); if (si >= 0) want.add(si); if (hi >= 0) want.add(hi);
-      for (const [, i] of near) { if (want.size >= 16) break; want.add(i); }
-      for (const i of want) { if (i < 0 || !sv[i] || used >= labelEls.length) continue; labelEls[used].textContent = S[i].name; place(labelEls[used], i); used++; }
-    }
-    for (let k = used; k < labelEls.length; k++) labelEls[k].style.display = 'none';
+    if (!quiet) { updateOverlays(true); hideTransient(); return; }
+    project();
+    const [si, hi] = updateOverlays(false);
+    updateLabels(si, hi);
+  }
+  if (quiet && hoverDirty) {
+    const now = performance.now();
+    if (!perf || now - lastHover > 60) { hoverDirty = false; lastHover = now; project(); updateHover(); }
   }
 }
 requestAnimationFrame(frame);
