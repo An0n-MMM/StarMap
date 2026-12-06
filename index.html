@@ -94,7 +94,7 @@
   <div class="row"><span>Radius</span><input type="number" id="fRmin" min="0" placeholder="min"><span>to</span><input type="number" id="fRmax" min="0" placeholder="max"></div>
   <div class="row"><span>Rank</span><select id="fRank"><option value="">off</option><option value="max">largest radius</option><option value="min">smallest radius</option></select><span>top</span><input type="number" id="fTop" value="10" min="1" max="200"></div>
   <div id="rankList"></div>
-  <div class="row"><span>Colour</span><select id="colorBy"><option value="cls">star class</option><option value="dist">distance from home</option><option value="cnt">number of planets</option></select></div>
+  <div class="row"><span>Colour</span><select id="colorBy"><option value="cls">star class</option><option value="dist">distance from home</option><option value="cnt">number of planets</option><option value="mn">number of moons</option><option value="bre">breathable bodies</option><option value="mr">largest body radius</option><option value="hit">filter matches</option><option value="none">none (all the same)</option></select></div>
   <div class="row legend" id="legend"></div>
   <hr>
   <div class="row"><span>Spread</span><input type="range" id="spread" min="0" max="100" value="60" style="flex:1"><span id="spreadV">60%</span></div>
@@ -191,6 +191,9 @@ function normalise(json) {
     const s = { id: String(raw.id ?? raw.name), name: String(raw.name ?? raw.id), cls: clsLetter(raw.cls), clsFull: raw.cls || '',
                 x:+raw.x, y:+raw.y, z:+raw.z, mx: raw.mx ?? null, my: raw.my ?? null, bodies: Array.isArray(raw.bodies) ? raw.bodies : [] };
     s.nb = s.bodies.filter(b => !b.d).length;
+    s.mn = s.bodies.length - s.nb;
+    s.br = s.bodies.filter(b => b.b).length;
+    s.mr = s.bodies.reduce((m, b) => Math.max(m, +b.rad || 0), 0);
     s.types = new Set(s.bodies.map(b => b.t || b.k));
     out.push(s);
   }
@@ -263,6 +266,11 @@ function recolour() {
   let maxD = 1, maxN = 1;
   if (mode === 'dist') for (const s of S) maxD = Math.max(maxD, homeDist(s));
   if (mode === 'cnt') for (const s of S) maxN = Math.max(maxN, s.nb);
+  let maxM = 1, maxB = 1, minR = Infinity, maxR = 1;
+  if (mode === 'mn') for (const s of S) maxM = Math.max(maxM, s.mn);
+  if (mode === 'bre') for (const s of S) maxB = Math.max(maxB, s.br);
+  if (mode === 'mr') for (const s of S) { maxR = Math.max(maxR, s.mr); if (s.mr > 0) minR = Math.min(minR, s.mr); }
+  if (!isFinite(minR)) minR = 0;
   const c = new THREE.Color();
   let focus = null;
   if (selId) {
@@ -273,7 +281,12 @@ function recolour() {
     const s = S[i];
     if (mode === 'cls') c.set(CLS[s.cls] || UNKNOWN);
     else if (mode === 'dist') c.setHSL(0.62 - 0.62 * Math.min(1, homeDist(s) / maxD), 0.85, 0.62);
-    else c.setHSL(0.08 + 0.5 * (s.nb / maxN), 0.8, 0.6);
+    else if (mode === 'cnt') c.setHSL(0.08 + 0.5 * (s.nb / maxN), 0.8, 0.6);
+    else if (mode === 'mn') c.setHSL(0.08 + 0.5 * (s.mn / maxM), 0.8, 0.6);
+    else if (mode === 'bre') { if (s.br === 0) c.set('#5b6478'); else c.setHSL(0.38, 0.75, 0.45 + 0.25 * (s.br / maxB)); }
+    else if (mode === 'mr') c.setHSL(0.62 - 0.62 * ((s.mr - minR) / Math.max(1, maxR - minR)), 0.85, 0.62);
+    else if (mode === 'hit') c.set(match && match[i] ? '#ffd166' : '#cfd8ff');
+    else c.set('#cfd8ff');
     col[i*3] = c.r; col[i*3+1] = c.g; col[i*3+2] = c.b;
     const ok = !match || match[i];
     let sz = (CLS_SIZE[s.cls] || 0.9) * (ok ? 1 : 0.7) * (match && ok ? 1.5 : 1), al = ok ? 1.0 : 0.14;
@@ -293,7 +306,11 @@ function updateLegend() {
   const mode = $('colorBy').value, el = $('legend');
   if (mode === 'cls') el.innerHTML = Object.entries(CLS).map(([k, v]) => `<span><i style="background:${v}"></i>${k}</span>`).join('');
   else if (mode === 'dist') el.innerHTML = '<span><i style="background:hsl(223,85%,62%)"></i>near</span><span><i style="background:hsl(0,85%,62%)"></i>far</span>';
-  else el.innerHTML = '<span><i style="background:hsl(29,80%,60%)"></i>few</span><span><i style="background:hsl(210,80%,60%)"></i>many</span>';
+  else if (mode === 'cnt' || mode === 'mn') el.innerHTML = '<span><i style="background:hsl(29,80%,60%)"></i>few</span><span><i style="background:hsl(210,80%,60%)"></i>many</span>';
+  else if (mode === 'bre') el.innerHTML = '<span><i style="background:#5b6478"></i>none</span><span><i style="background:hsl(137,75%,45%)"></i>some</span><span><i style="background:hsl(137,75%,70%)"></i>many</span>';
+  else if (mode === 'mr') el.innerHTML = '<span><i style="background:hsl(223,85%,62%)"></i>small</span><span><i style="background:hsl(0,85%,62%)"></i>large</span>';
+  else if (mode === 'hit') el.innerHTML = '<span><i style="background:#ffd166"></i>matches filters</span><span><i style="background:#cfd8ff"></i>other</span>';
+  else el.innerHTML = '';
 }
 
 function bodyPasses(b) {
