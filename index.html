@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Starcrest StarMap</title>
+<title>Starcrest Star Map</title>
 <script type="importmap">
 { "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -67,7 +67,7 @@
 <button id="menuBtn">&#9776; Menu</button>
 <div id="hint">drag = rotate &middot; right-drag = pan &middot; wheel = zoom &middot; click a star for details</div>
 <div id="left" class="panel">
-  <div id="hdr"><h1>STARCREST STARMAP</h1></div>
+  <div id="hdr"><h1>STARCREST STAR MAP</h1></div>
   <div class="sub" id="stats">No data loaded.</div>
   <hr>
   <div class="row"><input type="text" id="search" placeholder="Search a system, press Enter" autocomplete="off"></div>
@@ -84,6 +84,9 @@
   <div class="row"><span>Star</span><select id="fCls"><option value="">any class</option><option>O</option><option>B</option><option>A</option><option>F</option><option>G</option><option>K</option><option>M</option></select></div>
   <div class="row"><span>Within</span><input type="number" id="fDist" min="0" step="10" placeholder="any"><span>ly of home</span></div>
   <div class="row"><span>At least</span><input type="number" id="fMin" min="0" step="1" placeholder="any"><span>bodies</span><button id="fClear">Clear</button></div>
+  <div class="row"><span>Radius</span><input type="number" id="fRmin" min="0" placeholder="min"><span>to</span><input type="number" id="fRmax" min="0" placeholder="max"></div>
+  <div class="row"><span>Rank</span><select id="fRank"><option value="">off</option><option value="max">largest radius</option><option value="min">smallest radius</option></select><span>top</span><input type="number" id="fTop" value="10" min="1" max="200"></div>
+  <div id="rankList"></div>
   <div class="row"><span>Colour</span><select id="colorBy"><option value="cls">star class</option><option value="dist">distance from home</option><option value="cnt">number of planets</option></select></div>
   <div class="row legend" id="legend"></div>
   <hr>
@@ -97,8 +100,8 @@
 <div id="right" class="panel hidden"></div>
 
 <div id="welcome" class="panel">
-  <h1>STARCREST STARMAP</h1>
-  <p id="welcomeMsg">Loading starmap&hellip;</p>
+  <h1>STARCREST STAR MAP</h1>
+  <p id="welcomeMsg">Loading star map&hellip;</p>
 </div>
 
 <script type="module">
@@ -117,7 +120,8 @@ let homeId = '';
 let selId = '';
 let upAxis = 'y';
 let match = null;
-const F = { breath:false, ring:false, type:'', grav:'', body:'', rtype:'', cls:'', dist:0, minb:0 };
+const F = { breath:false, ring:false, type:'', grav:'', body:'', rtype:'', cls:'', dist:0, minb:0, rmin:0, rmax:0, rank:'', top:10 };
+let rankedSet = null;
 let routeLine = null, routeIds = [];
 let dirty = true;
 
@@ -291,24 +295,41 @@ function bodyPasses(b) {
   if (F.type && (b.t || b.k) !== F.type) return false;
   if (F.body && (F.body === 'moon') !== !!b.d) return false;
   if (F.rtype && b.r !== F.rtype) return false;
+  if (F.rmin > 0 && !(b.rad >= F.rmin)) return false;
+  if (F.rmax > 0 && !(b.rad <= F.rmax)) return false;
   if (F.grav) { const g = b.g; if (F.grav === 'l' ? !(g < 0.5) : F.grav === 'n' ? !(g >= 0.5 && g <= 1.5) : !(g > 1.5)) return false; }
   return true;
 }
-function bodyFiltersActive() { return F.breath || F.ring || F.type || F.grav || F.body || F.rtype; }
-function filtersActive() { return bodyFiltersActive() || F.cls || F.dist > 0 || F.minb > 0; }
+function bodyFiltersActive() { return F.breath || F.ring || F.type || F.grav || F.body || F.rtype || F.rmin > 0 || F.rmax > 0; }
+function filtersActive() { return bodyFiltersActive() || F.cls || F.dist > 0 || F.minb > 0 || F.rank; }
 function sysPasses(s) {
   if (F.cls && s.cls !== F.cls) return false;
   if (F.minb > 0 && s.bodies.length < F.minb) return false;
   if (F.dist > 0 && byId.get(homeId) && homeDist(s) > F.dist) return false;
   return true;
 }
+function fmtRad(r) { return Math.round(r).toLocaleString(); }
 function applyFilters() {
-  if (!filtersActive()) { match = null; $('stats').textContent = $('stats').textContent.replace(/ - \d+ match.*$/, ''); }
+  const st = $('stats'), base = st.textContent.replace(/ - \d+ match.*$/, '');
+  rankedSet = null;
+  $('rankList').innerHTML = '';
+  if (!filtersActive()) { match = null; st.textContent = base; }
   else {
     match = new Uint8Array(S.length); let n = 0;
     const bf = bodyFiltersActive();
-    for (let i = 0; i < S.length; i++) if (sysPasses(S[i]) && (!bf || S[i].bodies.some(bodyPasses))) { match[i] = 1; n++; }
-    $('stats').textContent = $('stats').textContent.replace(/ - \d+ match.*$/, '') + ` - ${n} match`;
+    if (F.rank) {
+      const all = [];
+      for (let i = 0; i < S.length; i++) if (sysPasses(S[i])) for (const b of S[i].bodies) if (bodyPasses(b)) all.push({ i, b });
+      all.sort((p, q) => F.rank === 'max' ? q.b.rad - p.b.rad : p.b.rad - q.b.rad);
+      const top = all.slice(0, Math.max(1, F.top));
+      rankedSet = new Set(top.map(t => t.b));
+      for (const t of top) if (!match[t.i]) { match[t.i] = 1; n++; }
+      $('rankList').innerHTML = top.map((t, k) => `<button data-id="${esc(S[t.i].id)}">#${k + 1} ${esc(t.b.n)} <span class="sub">${esc(pretty(t.b.t || t.b.k))} &middot; radius ${fmtRad(t.b.rad)} &middot; ${homeDist(S[t.i]).toFixed(1)} ly</span></button>`).join('') || '<div class="sub">No bodies match.</div>';
+      $('rankList').querySelectorAll('button').forEach(btn => btn.onclick = () => { select(btn.dataset.id); if (innerWidth < 760) setMenu(false); });
+    } else {
+      for (let i = 0; i < S.length; i++) if (sysPasses(S[i]) && (!bf || S[i].bodies.some(bodyPasses))) { match[i] = 1; n++; }
+    }
+    st.textContent = base + ` - ${n} match`;
   }
   recolour();
 }
@@ -322,12 +343,16 @@ $('fCls').onchange = e => { F.cls = e.target.value; applyFilters(); };
 $('fDist').oninput = e => { F.dist = Math.max(0, +e.target.value || 0); applyFilters(); };
 $('fMin').oninput = e => { F.minb = Math.max(0, +e.target.value || 0); applyFilters(); };
 $('fClear').onclick = () => {
-  Object.assign(F, { breath:false, ring:false, type:'', grav:'', body:'', rtype:'', cls:'', dist:0, minb:0 });
+  Object.assign(F, { breath:false, ring:false, type:'', grav:'', body:'', rtype:'', cls:'', dist:0, minb:0, rmin:0, rmax:0, rank:'', top:10 });
   $('fBreath').classList.remove('on'); $('fRing').classList.remove('on');
   for (const id of ['fType', 'fGrav', 'fBody', 'fRtype', 'fCls']) $(id).value = '';
-  $('fDist').value = ''; $('fMin').value = '';
+  $('fDist').value = ''; $('fMin').value = ''; $('fRmin').value = ''; $('fRmax').value = ''; $('fRank').value = ''; $('fTop').value = 10;
   applyFilters();
 };
+$('fRmin').oninput = e => { F.rmin = Math.max(0, +e.target.value || 0); applyFilters(); };
+$('fRmax').oninput = e => { F.rmax = Math.max(0, +e.target.value || 0); applyFilters(); };
+$('fRank').onchange = e => { F.rank = e.target.value; applyFilters(); };
+$('fTop').oninput = e => { F.top = Math.min(200, Math.max(1, Math.floor(+e.target.value) || 1)); applyFilters(); };
 $('colorBy').onchange = () => { recolour(); updateLegend(); };
 $('grid').onchange = e => { gridHelper.visible = e.target.checked; dirty = true; };
 $('names').onchange = () => { dirty = true; };
@@ -414,7 +439,7 @@ function showInfo(s) {
   const hops = h && s.id !== homeId ? Math.ceil(homeDist(s) / (+$('range').value || 20)) : 0;
   let rows = '';
   for (const b of s.bodies) {
-    const ok = !filtersActive() || bodyPasses(b);
+    const ok = !filtersActive() || (rankedSet ? rankedSet.has(b) : bodyPasses(b));
     rows += `<tr class="${b.d ? 'moon' : ''}" style="${ok ? '' : 'opacity:.4'}"><td>${'&nbsp;&nbsp;'.repeat(b.d || 0)}${esc(b.n)}</td><td>${esc(pretty(b.t || b.k))}</td><td>${!b.r || b.r === '-' ? '<span style="color:#667">-</span>' : esc(pretty(b.r === 'Terrestrial' ? 'Rocky' : b.r === 'GasGiant' ? 'Gas' : b.r === 'IceGiant' ? 'Ice' : b.r))}</td><td>${gravHtml(b.g)}</td><td>${b.a > 0.0001 ? b.a.toFixed(2) : '<span style="color:#667">none</span>'}</td><td>${b.b ? '<span style="color:#7dff9a">yes</span>' : '<span style="color:#ff8a7a">no</span>'}</td></tr>`;
   }
   const el = $('right');
@@ -501,7 +526,7 @@ async function readBody(r, name) {
     for (;;) {
       const { done, value } = await rd.read(); if (done) break;
       chunks.push(value); got += value.length;
-      $('welcomeMsg').textContent = 'Downloading starmap… ' + (total ? Math.round(100 * got / total) + '%' : (got / 1048576).toFixed(1) + ' MB');
+      $('welcomeMsg').textContent = 'Downloading star map… ' + (total ? Math.round(100 * got / total) + '%' : (got / 1048576).toFixed(1) + ' MB');
     }
   } else chunks.push(new Uint8Array(await r.arrayBuffer()));
   $('welcomeMsg').textContent = 'Parsing…';
@@ -519,9 +544,9 @@ async function tryAuto() {
     if (!r.ok) continue;
     let json;
     try { json = await readBody(r, f); } catch (e) { err = 'Could not read ' + f + ': ' + e.message; continue; }
-    try { return loadData(json, f); } catch (e) { console.error(e); $('welcomeMsg').textContent = 'Could not display the starmap: ' + e.message; return; }
+    try { return loadData(json, f); } catch (e) { console.error(e); $('welcomeMsg').textContent = 'Could not display the star map: ' + e.message; return; }
   }
-  $('welcomeMsg').textContent = err || 'No starmap has been published yet. Check back later.';
+  $('welcomeMsg').textContent = err || 'No star map has been published yet. Check back later.';
 }
 
 const labelEls = []; for (let i = 0; i < 40; i++) { const d = document.createElement('div'); $('labels').appendChild(d); labelEls.push(d); }
